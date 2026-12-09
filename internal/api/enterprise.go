@@ -294,6 +294,15 @@ func (h *enterpriseHandlers) start(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "params.AdvisorLBIP is required (the advisor service LB IP)")
 		return
 	}
+	// The package store: defaults filled here so the saved run shows them.
+	if body.Module == enterprise.ModuleAdvisor {
+		upd := enterprise.ResolveUpdateStore(body.Params.AdvisorUpdates)
+		if err := enterprise.ValidateUpdateStore(upd); err != nil {
+			writeError(w, http.StatusBadRequest, "params.AdvisorUpdates: %v", err)
+			return
+		}
+		body.Params.AdvisorUpdates = &upd
+	}
 	host, code, msg := h.resolveHost(id, body.Vip)
 	if code != 0 {
 		writeError(w, code, "%s", msg)

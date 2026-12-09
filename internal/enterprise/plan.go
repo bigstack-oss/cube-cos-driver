@@ -258,12 +258,13 @@ func BuildPlan(module string, p InstallParams, airgap bool, dataDir string, m *M
 				RemotePath: "/tmp",
 			})
 		}
+		upd := advisorUpdates(p)
 		steps = append(steps,
 			plannedStep{
 				Name:  "install_advisor",
 				Title: "Deploy + verify Cube AI Advisor",
 				Kind:  "scp+run",
-				Cmd: fmt.Sprintf("bash /tmp/%s %s %s %s %s %s %s %s %s %s", advisorInstallScriptName,
+				Cmd: fmt.Sprintf("bash /tmp/%s %s %s %s %s %s %s %s %s %s %s", advisorInstallScriptName,
 					p.Project, p.AdvisorLBIP, chartVer, advisorBaseURL(p),
 					// Comma-separated, and quoted so an empty pool stays one
 					// empty argument rather than vanishing and shifting $5.
@@ -272,7 +273,9 @@ func BuildPlan(module string, p InstallParams, airgap bool, dataDir string, m *M
 					// nothing), the provider URL and model — each quoted so
 					// an empty one keeps its position.
 					shellQuote("advisor"), shellQuote(remoteKey),
-					shellQuote(p.AdvisorProviderURL), shellQuote(p.AdvisorProviderModel)),
+					shellQuote(p.AdvisorProviderURL), shellQuote(p.AdvisorProviderModel),
+					// The package store: enabled, storage, class, host path, quota.
+					updateStoreArgs(upd)),
 				LocalPath:  localPath(dataDir, "advisor", advisorInstallScriptName),
 				RemotePath: "/tmp",
 			},

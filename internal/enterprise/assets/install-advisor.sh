@@ -4,7 +4,9 @@
 # the chart and confirms the advisor serves. Idempotent: safe to re-run.
 #
 # args: <framework> <advisor_lb_ip> <chart_version> [base_url] [console_pool]
-#       [console_account] [provider_key_file] [provider_url]
+#       [console_account] [provider_key_file] [provider_url] [provider_model]
+#       [updates_enabled] [updates_storage] [updates_class] [updates_hostpath]
+#       [updates_quota_gib]
 set -uo pipefail
 FRAMEWORK="${1:?framework name required}"
 ADVISOR_LB_IP="${2:?advisor lb ip required}"
@@ -34,6 +36,14 @@ CONSOLE_ACCOUNT="${6:-advisor}"
 PROVIDER_KEY_FILE="${7:-}"
 PROVIDER_URL="${8:-}"
 PROVIDER_MODEL="${9:-}"
+# The firmware and fixpack package store (chart value updates). true/false;
+# empty leaves the chart's own values. Class empty = cluster default; host
+# path empty = a PVC on the cluster's storage.
+UPD_ENABLED="${10:-}"
+UPD_STORAGE="${11:-}"
+UPD_CLASS="${12:-}"
+UPD_HOSTPATH="${13:-}"
+UPD_QUOTA="${14:-}"
 NS=cube-advisor
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
@@ -388,6 +398,29 @@ else
 fi
 CONSOLE_ARGS+=(--set console.account="$CONSOLE_ACCOUNT" --set-file console.caKey="$CONSOLEDIR/ca.key")
 
+# --- the package store ---
+# Package store volume; the chart keeps its PVC, so a re-run never resizes it.
+UPD_ARGS=()
+if [ "$UPD_ENABLED" = true ]; then
+  if [ -z "$UPD_HOSTPATH" ] && [ -n "$UPD_CLASS" ]; then
+    $K get storageclass "$UPD_CLASS" >/dev/null 2>&1 \
+      || fail "storage class $UPD_CLASS does not exist on framework $FRAMEWORK"
+  fi
+  UPD_ARGS+=(--set updates.enabled=true \
+             --set-string updates.storage="$UPD_STORAGE" \
+             --set-string updates.storageClassName="$UPD_CLASS" \
+             --set-string updates.hostPath="$UPD_HOSTPATH" \
+             --set updates.quotaGiB="$UPD_QUOTA")
+  CUR_SIZE="$($K -n "$NS" get pvc cube-advisor-updates -o jsonpath='{.spec.resources.requests.storage}' 2>/dev/null)"
+  if [ -z "$UPD_HOSTPATH" ] && [ -n "$CUR_SIZE" ] && [ "$CUR_SIZE" != "$UPD_STORAGE" ]; then
+    echo "warning: the package store PVC keeps its size $CUR_SIZE (asked for $UPD_STORAGE); the chart does not resize it" >&2
+  fi
+  echo "package store: ${UPD_HOSTPATH:-PVC $UPD_STORAGE${UPD_CLASS:+ on $UPD_CLASS}}, quota ${UPD_QUOTA} GiB."
+elif [ "$UPD_ENABLED" = false ]; then
+  UPD_ARGS+=(--set updates.enabled=false)
+  echo "package store: off."
+fi
+
 helm upgrade --install cube-advisor "oci://$RURL/$RPROJ/cube-advisor" --version "$CHART_VER" \
   -n "$NS" --create-namespace --kubeconfig "$KC" \
   --set lbIP="$ADVISOR_LB_IP" \
@@ -401,6 +434,7 @@ helm upgrade --install cube-advisor "oci://$RURL/$RPROJ/cube-advisor" --version 
   "${WC_ARGS[@]}" \
   "${CONSOLE_ARGS[@]}" \
   "${PROVIDER_ARGS[@]}" \
+  "${UPD_ARGS[@]}" \
   --kube-insecure-skip-tls-verify --insecure-skip-tls-verify --timeout 20m --wait=false \
   || fail "helm upgrade failed — the release is unchanged; do not uninstall to retry, that deletes the database"
 
@@ -408,7 +442,12 @@ helm upgrade --install cube-advisor "oci://$RURL/$RPROJ/cube-advisor" --version 
 echo "waiting for advisor database…"
 $K -n "$NS" rollout status statefulset/cube-advisor-db --timeout=10m 2>/dev/null || fail "cube-advisor-db statefulset not ready"
 echo "waiting for advisor workload…"
-$K -n "$NS" rollout status deploy/cube-advisor --timeout=15m 2>/dev/null || fail "cube-advisor deployment not ready"
+if ! $K -n "$NS" rollout status deploy/cube-advisor --timeout=15m 2>/dev/null; then
+  # A store PVC that never binds holds the pod Pending; name it.
+  [ "$($K -n "$NS" get pvc cube-advisor-updates -o jsonpath='{.status.phase}' 2>/dev/null)" = Pending ] \
+    && fail "cube-advisor deployment not ready: the package store PVC cube-advisor-updates is Pending (no storage class can provision ${UPD_STORAGE:-it})"
+  fail "cube-advisor deployment not ready"
+fi
 
 # --- the first administrator ---
 # Migrations deliberately seed no account (the hosted service must not ship

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   Artifacts,
+  DEFAULT_UPDATE_STORE,
   Install,
   artifactVersion,
   cancelInstall,
@@ -9,6 +10,7 @@ import {
   getMatrix,
   nextStep,
   startInstall,
+  updateStoreError,
 } from './enterprise'
 
 const fetchMock = vi.fn()
@@ -139,5 +141,22 @@ describe('enterprise API client', () => {
     expect(artifactVersion('cmp', 'cube-portal-2.1.1+rev4902.pigz')).toBe('2.1.1')
     expect(artifactVersion('advisor', 'cube-advisor-0.4.25-g1a2b3c4.pigz')).toBe('0.4.25')
     expect(artifactVersion('cmp', 'cube-portal-latest.pigz')).toBeNull()
+  })
+})
+
+describe('updateStoreError', () => {
+  it('accepts the default store and a disabled one', () => {
+    expect(updateStoreError(DEFAULT_UPDATE_STORE)).toBe('')
+    expect(
+      updateStoreError({ ...DEFAULT_UPDATE_STORE, Enabled: false, QuotaGiB: 999 }),
+    ).toBe('')
+  })
+  it('keeps the quota under the size and the host path absolute', () => {
+    const d = DEFAULT_UPDATE_STORE
+    expect(updateStoreError({ ...d, QuotaGiB: 100 })).toMatch(/less than storage/)
+    expect(updateStoreError({ ...d, Storage: '1Ti', QuotaGiB: 1000 })).toBe('')
+    expect(updateStoreError({ ...d, Storage: '100G' })).toMatch(/Gi or Ti/)
+    expect(updateStoreError({ ...d, QuotaGiB: NaN })).toMatch(/positive/)
+    expect(updateStoreError({ ...d, HostPath: 'srv/u' })).toMatch(/absolute/)
   })
 })

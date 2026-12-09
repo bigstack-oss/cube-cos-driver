@@ -186,9 +186,9 @@ func TestAdvisorInstallStagesTheProviderKeyAsAFile(t *testing.T) {
 				t.Errorf("key step stages %q to %q", s.LocalPath, s.RemotePath)
 			}
 		case "install_advisor":
-			want := " 'advisor' '/tmp/.provider-key-10.32.1.200' 'https://api.anthropic.com/v1' 'claude-sonnet-5'"
-			if !strings.HasSuffix(s.Cmd, want) {
-				t.Errorf("install step = %q, want suffix %q", s.Cmd, want)
+			want := " 'advisor' '/tmp/.provider-key-10.32.1.200' 'https://api.anthropic.com/v1' 'claude-sonnet-5' "
+			if !strings.Contains(s.Cmd, want) {
+				t.Errorf("install step = %q, want %q", s.Cmd, want)
 			}
 			if strings.Contains(s.Cmd, "sk-") {
 				t.Errorf("a key value reached the command line: %q", s.Cmd)
@@ -208,7 +208,7 @@ func TestAdvisorInstallStagesTheProviderKeyAsAFile(t *testing.T) {
 		if s.Name == "advisor_provider_key" {
 			t.Error("no key, yet a key step was planned")
 		}
-		if s.Name == "install_advisor" && !strings.HasSuffix(s.Cmd, " 'advisor' '' '' ''") {
+		if s.Name == "install_advisor" && !strings.Contains(s.Cmd, " 'advisor' '' '' '' ") {
 			t.Errorf("without a key the positions still have to be held: %q", s.Cmd)
 		}
 	}

@@ -27,7 +27,44 @@ export type InstallParams = {
   AdvisorBaseURL: string
   AdvisorProviderURL: string
   AdvisorProviderModel: string
+  // The firmware/fixpack package store; omitted = the driver's defaults.
+  AdvisorUpdates?: UpdateStore
   StorageBackend: string
+}
+
+// The Advisor's package store (chart value `updates`).
+export type UpdateStore = {
+  Enabled: boolean
+  // PVC size in Gi or Ti, e.g. '100Gi'.
+  Storage: string
+  // '' = the cluster's default storage class.
+  StorageClass: string
+  // Absolute node path used instead of the PVC; '' = a PVC.
+  HostPath: string
+  // Must stay under Storage.
+  QuotaGiB: number
+}
+
+export const DEFAULT_UPDATE_STORE: UpdateStore = {
+  Enabled: true,
+  Storage: '100Gi',
+  StorageClass: '',
+  HostPath: '',
+  QuotaGiB: 80,
+}
+
+// Mirrors the driver's check; returns an error message or ''.
+export function updateStoreError(u: UpdateStore): string {
+  if (!u.Enabled) return ''
+  const m = /^([1-9][0-9]*)(Gi|Ti)$/.exec(u.Storage.trim())
+  if (!m) return 'Storage must be a whole number of Gi or Ti (e.g. 100Gi).'
+  const gib = Number(m[1]) * (m[2] === 'Ti' ? 1024 : 1)
+  if (!Number.isInteger(u.QuotaGiB) || u.QuotaGiB <= 0)
+    return 'Quota must be a positive whole number of GiB.'
+  if (u.QuotaGiB >= gib) return `Quota must be less than storage (${gib} GiB).`
+  const hp = u.HostPath.trim()
+  if (hp && !hp.startsWith('/')) return 'Host path must be absolute.'
+  return ''
 }
 
 export type Step = {

@@ -62,6 +62,9 @@ type InstallParams struct {
 	AdvisorProviderURL     string
 	AdvisorProviderModel   string
 	AdvisorProviderKeyFile string `json:"-"`
+	// AdvisorUpdates is the firmware and fixpack package store; nil means
+	// DefaultUpdateStore.
+	AdvisorUpdates *UpdateStore
 
 	StorageBackend string // cinder volume type for image import; from cluster query
 }

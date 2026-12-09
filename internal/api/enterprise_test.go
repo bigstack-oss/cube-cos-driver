@@ -145,6 +145,46 @@ func TestEnterpriseInstallStartAdvisorAccepted(t *testing.T) {
 	}
 }
 
+// The package store gets lab defaults when the caller sends none, and the
+// saved run carries them.
+func TestEnterpriseInstallStartAdvisorDefaultsThePackageStore(t *testing.T) {
+	srv, id, _ := enterpriseFixture(t)
+
+	body := []byte(`{"module":"advisor","manual":true,"params":{"Project":"appfw","AdvisorFile":"cube-advisor-1.2.3.pigz","AdvisorLBIP":"10.0.0.9"}}`)
+	resp := do(t, "POST", srv.URL+"/api/v1/clusters/"+id+"/enterprise/install", body)
+	defer resp.Body.Close()
+	if resp.StatusCode != 202 {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("start = %d: %s", resp.StatusCode, b)
+	}
+	var in struct {
+		Params struct{ AdvisorUpdates *enterprise.UpdateStore }
+	}
+	json.NewDecoder(resp.Body).Decode(&in)
+	want := enterprise.DefaultUpdateStore()
+	if in.Params.AdvisorUpdates == nil || *in.Params.AdvisorUpdates != want {
+		t.Fatalf("AdvisorUpdates = %+v, want %+v", in.Params.AdvisorUpdates, want)
+	}
+}
+
+// A store that cannot work is refused before the run starts.
+func TestEnterpriseInstallStartAdvisorRejectsABadPackageStore(t *testing.T) {
+	srv, id, _ := enterpriseFixture(t)
+	for _, upd := range []string{
+		`{"Enabled":true,"Storage":"100Gi","QuotaGiB":100}`,
+		`{"Enabled":true,"Storage":"100Gi","QuotaGiB":80,"HostPath":"srv/updates"}`,
+		`{"Enabled":true,"Storage":"100GB","QuotaGiB":80}`,
+	} {
+		body := []byte(`{"module":"advisor","manual":true,"params":{"Project":"appfw","AdvisorFile":"cube-advisor-1.2.3.pigz","AdvisorLBIP":"10.0.0.9","AdvisorUpdates":` + upd + `}}`)
+		resp := do(t, "POST", srv.URL+"/api/v1/clusters/"+id+"/enterprise/install", body)
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 400 {
+			t.Errorf("store %s: start = %d, want 400: %s", upd, resp.StatusCode, b)
+		}
+	}
+}
+
 // An unknown module must be rejected before mgr.Start — otherwise BuildPlan
 // silently degrades it to a preflight-only plan and the run gets persisted.
 func TestEnterpriseInstallStartUnknownModuleRejected(t *testing.T) {

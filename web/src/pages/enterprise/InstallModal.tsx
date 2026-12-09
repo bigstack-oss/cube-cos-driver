@@ -8,6 +8,7 @@ import {
   Artifacts,
   artifactVersion,
   clusterInfo,
+  DEFAULT_UPDATE_STORE,
   getArtifacts,
   getInstall,
   getMatrix,
@@ -17,6 +18,8 @@ import {
   Module,
   startInstall,
   StartInstallBody,
+  UpdateStore,
+  updateStoreError,
 } from '../../api/enterprise'
 import { allIFs, ClusterDetail, ClusterDigest } from '../../model/types'
 import {
@@ -196,6 +199,12 @@ export function InstallModal({
   const [providerUrl, setProviderUrl] = useState('https://api.anthropic.com/v1')
   const [providerKey, setProviderKey] = useState('')
   const [providerModel, setProviderModel] = useState('claude-sonnet-5')
+  // The package store, as text fields; defaults fit a lab.
+  const [updEnabled, setUpdEnabled] = useState(DEFAULT_UPDATE_STORE.Enabled)
+  const [updStorage, setUpdStorage] = useState(DEFAULT_UPDATE_STORE.Storage)
+  const [updClass, setUpdClass] = useState('')
+  const [updHostPath, setUpdHostPath] = useState('')
+  const [updQuota, setUpdQuota] = useState(String(DEFAULT_UPDATE_STORE.QuotaGiB))
   const [manual, setManual] = useState(false)
   const [airgap, setAirgap] = useState(false)
 
@@ -343,6 +352,15 @@ export function InstallModal({
   const lbImage =
     artifacts.AppFW.find((n) => /amphora-.*\.qcow2$/.test(n)) ?? ''
 
+  const updateStore: UpdateStore = {
+    Enabled: updEnabled,
+    Storage: updStorage.trim(),
+    StorageClass: updClass.trim(),
+    HostPath: updHostPath.trim(),
+    QuotaGiB: Number(updQuota.trim()),
+  }
+  const updError = module === 'advisor' ? updateStoreError(updateStore) : ''
+
   const run = async () => {
     setStarting(true)
     setError('')
@@ -370,6 +388,7 @@ export function InstallModal({
         AdvisorBaseURL: module === 'advisor' ? advisorBaseUrl.trim() : '',
         AdvisorProviderURL: module === 'advisor' ? providerUrl.trim() : '',
         AdvisorProviderModel: module === 'advisor' ? providerModel.trim() : '',
+        AdvisorUpdates: module === 'advisor' ? updateStore : undefined,
         StorageBackend: suggestedStorage,
       }
       const body: StartInstallBody = {
@@ -407,7 +426,7 @@ export function InstallModal({
           !framework ||
           (!frameworkPresent && (!lbIp || !osImage)) ||
           (module === 'cmp' && !pigz) ||
-          (module === 'advisor' && (!advisorPigz || !advisorLbIp)) ||
+          (module === 'advisor' && (!advisorPigz || !advisorLbIp || !!updError)) ||
           starting,
         loading: starting || infoLoading,
       }}
@@ -610,6 +629,58 @@ export function InstallModal({
                 placeholder="claude-sonnet-5"
                 onChange={setProviderModel}
               />
+              <fieldset className="flex flex-col gap-y-3 rounded-md border border-functional-border-divider p-3">
+                <label className="flex items-start gap-x-2">
+                  <input
+                    type="checkbox"
+                    className="mt-1"
+                    checked={updEnabled}
+                    onChange={(e) => setUpdEnabled(e.target.checked)}
+                  />
+                  <span>
+                    <span className="primary-body4 font-semibold">
+                      Update package store
+                    </span>
+                    <span className="secondary-body5 block text-functional-text-light">
+                      Where platform admins upload firmware and fixpacks. A
+                      PVC on the cluster&apos;s storage, or a node path.
+                    </span>
+                  </span>
+                </label>
+                {updEnabled && (
+                  <>
+                    <Field
+                      label="Store size"
+                      value={updStorage}
+                      placeholder="100Gi"
+                      onChange={setUpdStorage}
+                    />
+                    <Field
+                      label="Store quota (GiB)"
+                      value={updQuota}
+                      placeholder="80"
+                      onChange={setUpdQuota}
+                    />
+                    <Field
+                      label="Store storage class"
+                      value={updClass}
+                      placeholder="the cluster default"
+                      onChange={setUpdClass}
+                    />
+                    <Field
+                      label="Store host path"
+                      value={updHostPath}
+                      placeholder="empty: a PVC (absolute node path to use instead)"
+                      onChange={setUpdHostPath}
+                    />
+                  </>
+                )}
+                {updError && (
+                  <span className="secondary-body5 text-status-negative">
+                    {updError}
+                  </span>
+                )}
+              </fieldset>
             </>
           )}
 

@@ -402,7 +402,61 @@ describe('InstallModal', () => {
       expect(body.params.Framework).toBe('demo-project')
       // CMP-only field stays empty for an advisor install.
       expect(body.params.AppFile).toBe('')
+      // The package store goes with lab defaults.
+      expect(body.params.AdvisorUpdates).toEqual({
+        Enabled: true,
+        Storage: '100Gi',
+        StorageClass: '',
+        HostPath: '',
+        QuotaGiB: 80,
+      })
     })
+  })
+
+  it('refuses a package store quota at or over its size', async () => {
+    const user = userEvent.setup()
+    stubFetch()
+
+    render(
+      <MemoryRouter>
+        <InstallModal module="advisor" onClose={vi.fn()} />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(screen.getByText('sky-lab')).toBeTruthy())
+    await user.selectOptions(screen.getByLabelText('Cluster'), 'aabbccddee01')
+    await user.type(screen.getByLabelText('LB IP'), '10.32.36.120')
+    await waitFor(() =>
+      expect(
+        screen.getByText('rancher-cluster-image-rke2-v1.32.4.raw'),
+      ).toBeTruthy(),
+    )
+    await user.selectOptions(
+      screen.getByLabelText('OS image'),
+      'rancher-cluster-image-rke2-v1.32.4.raw',
+    )
+    await user.selectOptions(
+      screen.getByLabelText('.pigz package'),
+      'cube-advisor-1.0.0.pigz',
+    )
+    await user.type(screen.getByLabelText('Advisor LB IP'), '10.32.36.121')
+    const install = () => screen.getByRole('button', { name: 'Install' })
+    expect(install().hasAttribute('disabled')).toBe(false)
+
+    await user.clear(screen.getByLabelText('Store quota (GiB)'))
+    await user.type(screen.getByLabelText('Store quota (GiB)'), '100')
+    expect(screen.getByText(/Quota must be less than storage/)).toBeTruthy()
+    expect(install().hasAttribute('disabled')).toBe(true)
+
+    await user.type(screen.getByLabelText('Store host path'), 'srv/updates')
+    await user.clear(screen.getByLabelText('Store quota (GiB)'))
+    await user.type(screen.getByLabelText('Store quota (GiB)'), '50')
+    expect(screen.getByText('Host path must be absolute.')).toBeTruthy()
+
+    // Turning the store off clears the check.
+    await user.click(screen.getByLabelText(/Update package store/))
+    expect(screen.queryByLabelText('Store size')).toBeNull()
+    expect(install().hasAttribute('disabled')).toBe(false)
   })
   it('disables the address fields while free addresses are detected', async () => {
     const user = userEvent.setup()
