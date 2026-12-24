@@ -9,7 +9,7 @@
   "airgapSupported": true,
   "appfw": {
     "extpack": {
-      "file": "CUBE_3.2.0_20261007-0633_.ext"
+      "file": "CUBE_3.2.0_20261124-1641_56587769.ext"
     },
     "osImage": "rancher-cluster-image-rke2-v1.32.4"
   },
@@ -54,6 +54,10 @@
       }
     ],
     "cmp": [
+      {
+        "version": "2.2.0",
+        "status": "supported"
+      },
       {
         "version": "2.1.1",
         "status": "supported"
