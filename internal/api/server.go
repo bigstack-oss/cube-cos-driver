@@ -130,7 +130,8 @@ func newHandler(cfg Config) (http.Handler, *orchestrator.Manager, error) {
 		log.Printf("pxe: PXE_ROOT is not set; deploys are refused until the driver runs with it")
 	}
 	// Deploys do not survive a restart: fail the ones that were running.
-	for _, id := range mgr.RecoverInterrupted() {
+	interrupted := mgr.RecoverInterrupted()
+	for _, id := range interrupted {
 		log.Printf("deploy %s: interrupted by a driver restart, marked failed", id)
 	}
 
@@ -166,6 +167,14 @@ func newHandler(cfg Config) (http.Handler, *orchestrator.Manager, error) {
 	}
 	dh := &deployHandlers{clusters: clusterStore, machines: machineStore, mgr: mgr, pxeRoot: cfg.PXERoot, realHW: realHW, agentBin: agentBin}
 	dh.register(mux)
+	// Their install boot left the BMCs on network boot: set them back to disk.
+	for _, id := range interrupted {
+		nodes, _, _, _, err := dh.buildNodes(id)
+		if err != nil {
+			log.Printf("deploy %s: BMC details not loaded for the boot-device reset: %v", id, err)
+		}
+		mgr.ResetBootAfterRestart(id, nodes)
+	}
 
 	entStore, err := enterprise.NewStore(filepath.Join(cfg.DataDir, "installs"))
 	if err != nil {

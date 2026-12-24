@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bigstack-oss/cube-cos-driver/internal/orchestrator"
 	"github.com/bigstack-oss/cube-cos-driver/internal/pxe"
@@ -91,5 +92,37 @@ func TestStartRecoversDeployInterruptedByRestart(t *testing.T) {
 	nd := d.Nodes["n1"]
 	if nd == nil || nd.State != orchestrator.StateError || nd.ErrCode != orchestrator.ErrInterrupted || !strings.Contains(nd.Message, "driver restart") {
 		t.Fatalf("node after restart = %+v, want failed by the driver restart", nd)
+	}
+}
+
+// At start, a node the restart caught while armed for the network gets its
+// boot device set back to disk, with the BMC details from the hardware pool.
+func TestStartResetsBootDeviceAfterRestart(t *testing.T) {
+	dir, keyFile := deployData(t)
+	store, err := orchestrator.NewStore(filepath.Join(dir, "deploys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(&orchestrator.Deploy{ClusterID: depClusterID, Nodes: map[string]*orchestrator.NodeDeploy{
+		"cube-1": {Hostname: "cube-1", State: orchestrator.StateDone},
+		"cube-2": {Hostname: "cube-2", State: orchestrator.StateNetbooting},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	fake := orchestrator.NewFakeExecutor()
+	newTestServerCfg(t, Config{DataDir: dir, SecretKeyFile: keyFile, DeployExecutor: fake,
+		DeployConfig: orchestrator.Config{BootResetVerify: 5 * time.Millisecond}})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if calls := fake.BootCalls(); len(calls) == 1 && fake.BootReads(calls[0].MachineID) == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	calls := fake.BootCalls()
+	if len(calls) != 1 || calls[0].Device != "disk" || fake.BootReads(calls[0].MachineID) != 1 {
+		t.Fatalf("want one disk write and one read-back for the interrupted node, got %v", calls)
 	}
 }

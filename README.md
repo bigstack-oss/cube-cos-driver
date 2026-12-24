@@ -147,12 +147,21 @@ progress live. Deploy is plan-first and confirm-gated (it powers real servers).
 The network-boot setting is a persistent EFI boot flag, not a one-time one
 (some BMC firmware ignores the one-time form). The driver sets the boot device
 back to disk when a node finishes imaging, when the deploy is cancelled, and
-when a node fails before imaging finished. If that BMC call fails, the node's
-message in the deploy view says so, and the server keeps booting from the
-network until the boot device is set on the BMC:
-`ipmitool -I lanplus -H <bmc> -U <user> -P <password> chassis bootdev disk options=persistent,efiboot`.
+when a node fails before imaging finished. Every boot-flag write first tells
+the BMC to keep the flag valid until the next boot (boot option parameter 3);
+by default a BMC drops the valid bit after 60 seconds and the next boot ignores
+the flag. After a cancel or an early failure the driver reads the flags back 90
+seconds later and writes again unless they read disk with the valid bit set (a
+BMC also wipes a write that lands late in POST), up to four times; the driver
+log has each attempt. If the reset cannot be confirmed, the node's message in
+the deploy view says so, and the server may boot from the network until the
+boot device is set on the BMC with the two raw commands the driver sends:
+`ipmitool -I lanplus -H <bmc> -U <user> -P <password> raw 0x00 0x08 0x03 0x1f`
+then `... raw 0x00 0x08 0x05 0xe0 0x08 0x00 0x00 0x00`.
 
-**Cancel** stops the deploy and resets the boot device as above. It does not
+**Cancel** stops the deploy at once and resets the boot device as above, in the
+background. A driver restart during a deploy does the same reset at start-up
+for the servers in the hardware pool. Cancel does not
 power the servers off: they stay on in whatever state they reached, and a server
 that was being imaged may not boot. Power them off from the BMC if needed:
 `ipmitool -I lanplus -H <bmc> -U <user> -P <password> chassis power off`.

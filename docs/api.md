@@ -338,9 +338,13 @@ at once, also when the cluster has no deploy.
 
 The servers stay powered on. For each node that was already set to boot from
 the network and whose installed system is not up yet, the driver then sets the
-boot device back to disk on the BMC, in the background. If that call fails,
-the node's `message` gains `boot device not set back to disk (...)`. A node
-that fails on its own in the same window gets the same call.
+boot device back to disk on the BMC, in the background. It reads the boot
+flags back 90 seconds after the write and writes again unless they read disk
+with the valid bit set, up to four times, and stops when a newer deploy or
+inspect takes the server.
+If the reset is not confirmed, the node's `message` gains `boot device could
+not be confirmed on disk (...) — set it on the BMC before the next power-on`.
+A node that fails on its own in the same window gets the same reset.
 
 ### After a driver restart
 
@@ -348,7 +352,10 @@ A deploy does not survive a restart of the driver. At start-up every node that
 was not `done` or `error` becomes `error` with `errCode: DRIVER_RESTARTED` and
 the message `interrupted by a driver restart — the deploy was not resumed;
 start it again`. If the stopped driver had switched the PXE default for a boot,
-`grub.cfg` is put back and the lock is removed. Nothing is sent to the BMCs.
+`grub.cfg` is put back and the lock is removed. A node that was set to boot
+from the network gets the boot-device reset described under cancel, with the
+BMC details of its assigned server; without them its `message` says the boot
+device could not be confirmed.
 
 `GET .../deploy` still returns the record. `deploy/step/next` and
 `deploy/preflight/rekick/{hostname}` answer `409` (`no active deploy ...`), and

@@ -59,7 +59,7 @@ func main() {
 		fake := orchestrator.NewFakeExecutor()
 		fake.LogCalls = true
 		cfg.DeployExecutor = fake
-		cfg.DeployConfig = orchestrator.Config{PollInterval: 800 * time.Millisecond, StageTimeout: time.Minute, PowerStagger: 5 * time.Second}
+		cfg.DeployConfig = orchestrator.Config{PollInterval: 800 * time.Millisecond, StageTimeout: time.Minute, PowerStagger: 5 * time.Second, BootResetVerify: 5 * time.Second}
 		cfg.Discoverer = discovery.Simulated{}
 		log.Printf("deploy simulation mode: using fake executor + simulated BMC discovery (no real IPMI)")
 	}

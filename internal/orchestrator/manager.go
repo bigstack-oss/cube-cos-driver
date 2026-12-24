@@ -24,6 +24,10 @@ type Config struct {
 	GateRecheck time.Duration
 	// InspectTimeout bounds an inspect with no check-in. 0 = 15 min.
 	InspectTimeout time.Duration
+	// BootResetVerify is the wait between a boot-to-disk write and its
+	// read-back; BootResetAttempts bounds the writes. 0 = 90 s and 4.
+	BootResetVerify   time.Duration
+	BootResetAttempts int
 }
 
 func (c Config) withDefaults() Config {
@@ -38,6 +42,12 @@ func (c Config) withDefaults() Config {
 	}
 	if c.GateRecheck <= 0 {
 		c.GateRecheck = 30 * time.Second
+	}
+	if c.BootResetVerify <= 0 {
+		c.BootResetVerify = 90 * time.Second
+	}
+	if c.BootResetAttempts <= 0 {
+		c.BootResetAttempts = 4
 	}
 	return c
 }
@@ -85,6 +95,17 @@ type Manager struct {
 	// inspectNodes keeps each in-flight inspect's Node (BMC creds) so the
 	// persistent Force-PXE armed for the boot can be reset once it's terminal.
 	inspectNodes map[string]Node
+	// bootResets holds, per cluster, the stop for its boot-to-disk resets; a
+	// new start of the cluster cancels it.
+	bootResets map[string]bootResetScope
+	// interrupted lists, per cluster, the nodes a restart caught while armed
+	// for the network.
+	interrupted map[string][]string
+}
+
+type bootResetScope struct {
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 // InspectStatus is the per-machine state of a hardware-inspect boot.
@@ -122,6 +143,8 @@ func NewManager(store *Store, exec Executor, cfg Config) *Manager {
 		inspects:     map[string]*InspectStatus{},
 		inspectNodes: map[string]Node{},
 		flips:        map[string]*flipHold{},
+		bootResets:   map[string]bootResetScope{},
+		interrupted:  map[string][]string{},
 	}
 }
 
@@ -150,6 +173,9 @@ func (m *Manager) RecoverInterrupted() []string {
 			if nd == nil || nd.State == StateDone || nd.State == StateError {
 				continue
 			}
+			if bootArmed(nd.State) {
+				m.interrupted[id] = append(m.interrupted[id], nd.Hostname)
+			}
 			nd.State = StateError
 			nd.ErrCode = ErrInterrupted
 			nd.Message = interruptedMsg
@@ -163,6 +189,57 @@ func (m *Manager) RecoverInterrupted() []string {
 	}
 	slices.Sort(hit)
 	return hit
+}
+
+// ResetBootAfterRestart sets the boot device back to disk for the nodes of
+// clusterID that RecoverInterrupted found armed for the network. nodes carry
+// the BMC details; an armed node without them is told on its record. Runs in
+// the background, once per cluster.
+func (m *Manager) ResetBootAfterRestart(clusterID string, nodes []Node) {
+	m.mu.Lock()
+	hosts := m.interrupted[clusterID]
+	delete(m.interrupted, clusterID)
+	if m.deploys[clusterID] != nil {
+		hosts = nil // a new run already owns the nodes
+	}
+	ctx := m.bootResetCtxLocked(clusterID)
+	m.wg.Add(len(hosts))
+	m.mu.Unlock()
+	byHost := map[string]Node{}
+	for _, n := range nodes {
+		byHost[n.Hostname] = n
+	}
+	for _, host := range hosts {
+		n, ok := byHost[host]
+		owner := func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return m.deploys[clusterID] == nil && !m.bootTakenLocked(clusterID, n.MachineID)
+		}
+		go func() {
+			defer m.wg.Done()
+			err := errNoBMCDetails
+			if ok {
+				err = m.confirmBootDisk(ctx, clusterID, host, n, owner)
+			}
+			if !m.logBootResetFailure(clusterID, host, err) {
+				return
+			}
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.deploys[clusterID] != nil {
+				return
+			}
+			d, lerr := m.store.Load(clusterID)
+			if lerr != nil {
+				return
+			}
+			if nd := d.Nodes[host]; nd != nil && nd.ErrCode == ErrInterrupted {
+				nd.Message += bootResetNote(err)
+				m.persistLocked(d)
+			}
+		}()
+	}
 }
 
 // inspectCheckinTimeout bounds how long an inspect may sit "booting" with no
@@ -944,6 +1021,10 @@ func (m *Manager) Start(clusterID string, nodes []Node, master string, verifyTar
 	if cancel, ok := m.cancels[clusterID]; ok {
 		cancel() // stop any prior run
 	}
+	if r, ok := m.bootResets[clusterID]; ok {
+		r.cancel() // this run owns the boot device now
+		delete(m.bootResets, clusterID)
+	}
 	step := 0
 	if manual {
 		step = StepPreflight
@@ -1104,9 +1185,13 @@ func (m *Manager) Cancel(clusterID string) {
 	// error/cancelled; the PXE-restore watcher then fires (booted() is true once
 	// every node is terminal).
 	if d := m.deploys[clusterID]; d != nil {
+		stopped, resets := 0, 0
 		for _, nd := range d.Nodes {
 			if nd.State != StateDone && nd.State != StateError {
+				stopped++
 				if bootArmed(nd.State) {
+					resets++
+					m.wg.Add(1)
 					go m.resetBootDisk(d, nd.Hostname)
 				}
 				nd.State = StateError
@@ -1116,39 +1201,150 @@ func (m *Manager) Cancel(clusterID string) {
 			}
 		}
 		m.persistLocked(d)
+		log.Printf("orchestrator: deploy %s cancelled by operator: %d node(s) stopped, setting the boot device back to disk on %d",
+			logSafe(clusterID), stopped, resets)
 	}
 }
 
 // resetBootDisk sets a cancelled or failed node's boot device back to disk;
-// the install boot's network-boot flag is persistent. Best effort: a failure
-// is logged and shown on the node.
+// the install boot's network-boot flag is persistent. Best effort: a reset
+// that cannot be confirmed is logged and shown on the node.
 func (m *Manager) resetBootDisk(d *Deploy, hostname string) {
+	defer m.wg.Done()
+	id := d.ClusterID
 	m.mu.Lock()
-	n, ok := m.nodes[d.ClusterID][hostname]
-	current := m.deploys[d.ClusterID] == d
-	m.mu.Unlock()
-	if !current {
+	if m.deploys[id] != d {
+		m.mu.Unlock()
 		return // a newer run owns the node's boot device
 	}
-	err := errors.New("BMC details not loaded")
-	if ok {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		err = m.exec.SetBootDisk(ctx, n)
+	n, ok := m.nodes[id][hostname]
+	ctx := m.bootResetCtxLocked(id)
+	m.mu.Unlock()
+	owner := func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.deploys[id] == d && !m.bootTakenLocked(id, n.MachineID)
 	}
-	if err == nil {
+	err := errNoBMCDetails
+	if ok {
+		err = m.confirmBootDisk(ctx, id, hostname, n, owner)
+	}
+	if !m.logBootResetFailure(id, hostname, err) {
 		return
 	}
-	log.Printf("orchestrator: set boot device to disk for %s: %s", logSafe(hostname), logSafe(err.Error()))
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.deploys[d.ClusterID] != d {
+	if m.deploys[id] != d {
 		return
 	}
 	if nd := d.Nodes[hostname]; nd != nil && nd.State == StateError {
-		nd.Message += "; boot device not set back to disk (" + err.Error() + "): the server boots from the network until it is set on the BMC"
+		nd.Message += bootResetNote(err)
 		m.persistLocked(d)
 	}
+}
+
+var (
+	errNoBMCDetails        = errors.New("BMC details not loaded")
+	errBootResetSuperseded = errors.New("a newer deploy or inspect owns the server, or the driver is stopping")
+)
+
+// bootResetNote is the node-message suffix for an unconfirmed reset.
+func bootResetNote(err error) string {
+	return "; boot device could not be confirmed on disk (" + err.Error() + ") — set it on the BMC before the next power-on"
+}
+
+// bootTakenLocked reports whether an inspect, or a running deploy of another
+// cluster, now drives the machine's boot device.
+func (m *Manager) bootTakenLocked(clusterID, machineID string) bool {
+	if _, ok := m.inspectNodes[machineID]; ok {
+		return true
+	}
+	for id := range m.cancels {
+		if id == clusterID {
+			continue
+		}
+		for _, n := range m.nodes[id] {
+			if n.MachineID == machineID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// bootResetCtxLocked returns the context a cluster's boot resets run under.
+func (m *Manager) bootResetCtxLocked(clusterID string) context.Context {
+	if r, ok := m.bootResets[clusterID]; ok {
+		return r.ctx
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.bootResets[clusterID] = bootResetScope{ctx: ctx, cancel: cancel}
+	return ctx
+}
+
+// logBootResetFailure logs how a reset ended and reports whether the node
+// should be told (not confirmed, and not superseded).
+func (m *Manager) logBootResetFailure(clusterID, hostname string, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, errBootResetSuperseded):
+		log.Printf("orchestrator: boot reset %s/%s: stopped, %s", logSafe(clusterID), logSafe(hostname), logSafe(err.Error()))
+		return false
+	}
+	log.Printf("orchestrator: boot reset %s/%s: boot device not confirmed on disk: %s",
+		logSafe(clusterID), logSafe(hostname), logSafe(err.Error()))
+	return true
+}
+
+// confirmBootDisk writes boot-to-disk, waits past the BMC's 60 s valid-bit
+// timeout, and reads the flags back; unless they read disk with the valid bit
+// set it writes again, up to BootResetAttempts. It stops when ctx ends or owner() turns false.
+func (m *Manager) confirmBootDisk(ctx context.Context, clusterID, hostname string, n Node, owner func() bool) error {
+	who := logSafe(clusterID) + "/" + logSafe(hostname)
+	total := m.cfg.BootResetAttempts
+	var last error
+	for i := 1; i <= total; i++ {
+		if ctx.Err() != nil || !owner() {
+			return errBootResetSuperseded
+		}
+		wctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		werr := m.exec.SetBootDisk(wctx, n)
+		cancel()
+		if werr != nil {
+			last = werr
+			log.Printf("orchestrator: boot reset %s: attempt %d/%d: set boot device to disk failed: %s", who, i, total, logSafe(werr.Error()))
+		} else {
+			log.Printf("orchestrator: boot reset %s: attempt %d/%d: boot device set to disk, reading back in %s", who, i, total, m.cfg.BootResetVerify)
+		}
+		select {
+		case <-ctx.Done():
+			return errBootResetSuperseded
+		case <-time.After(m.cfg.BootResetVerify):
+		}
+		if werr != nil {
+			continue
+		}
+		if !owner() {
+			return errBootResetSuperseded
+		}
+		rctx, cancel := context.WithTimeout(ctx, time.Minute)
+		flags, rerr := m.exec.ReadBootFlags(rctx, n)
+		cancel()
+		switch {
+		case rerr != nil:
+			last = fmt.Errorf("read-back failed: %w", rerr)
+			log.Printf("orchestrator: boot reset %s: attempt %d/%d: read-back failed: %s", who, i, total, logSafe(rerr.Error()))
+		case flags.OnDisk():
+			log.Printf("orchestrator: boot reset %s: attempt %d/%d: confirmed, BMC reports %s", who, i, total, logSafe(flags.String()))
+			return nil
+		default:
+			// none = used by the BIOS or wiped; valid bit clear = ignored at POST.
+			last = fmt.Errorf("BMC reports %s after %d write(s)", flags, i)
+			log.Printf("orchestrator: boot reset %s: attempt %d/%d: not confirmed, BMC reports %s", who, i, total, logSafe(flags.String()))
+		}
+	}
+	return last
 }
 
 // StopAll cancels every running deploy and waits (bounded) for their background
@@ -1160,6 +1356,10 @@ func (m *Manager) StopAll() {
 	for id, cancel := range m.cancels {
 		cancel()
 		delete(m.cancels, id)
+	}
+	for id, r := range m.bootResets {
+		r.cancel()
+		delete(m.bootResets, id)
 	}
 	m.mu.Unlock()
 	done := make(chan struct{})
@@ -1239,6 +1439,9 @@ func (m *Manager) set(clusterID, hostname string, fn func(*NodeDeploy)) {
 	nd.UpdatedAt = nowUTC()
 	m.persistLocked(d)
 	if nd.State == StateError && bootArmed(prev) {
+		log.Printf("orchestrator: deploy %s: %s failed (%s) before its disk boot, setting the boot device back to disk",
+			logSafe(clusterID), logSafe(hostname), logSafe(string(nd.ErrCode)))
+		m.wg.Add(1)
 		go m.resetBootDisk(d, hostname)
 	}
 }

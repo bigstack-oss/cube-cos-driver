@@ -39,7 +39,7 @@ func newTestManager(t *testing.T, exec Executor) *Manager {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewManager(store, exec, Config{PollInterval: time.Millisecond, StageTimeout: 2 * time.Second})
+	return NewManager(store, exec, Config{PollInterval: time.Millisecond, StageTimeout: 2 * time.Second, BootResetVerify: 5 * time.Millisecond})
 }
 
 func waitFor(t *testing.T, m *Manager, cluster, host string, want State) {
