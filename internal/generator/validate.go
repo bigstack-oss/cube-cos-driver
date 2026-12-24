@@ -25,7 +25,7 @@ func ValidateNodeNetwork(n model.NodeConfig) error {
 		addr := strings.TrimSpace(f.IPAddr)
 		mask := strings.TrimSpace(f.IPMask)
 		if addr == "" && mask == "" {
-			continue // no static IPv4 on this interface — nothing to validate
+			continue // no address is valid (bond member, VLAN parent, provider NIC)
 		}
 		if ip := net.ParseIP(addr); ip == nil || ip.To4() == nil {
 			return fmt.Errorf("interface %s: invalid or missing IPv4 address %q", f.Name, f.IPAddr)

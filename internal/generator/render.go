@@ -172,8 +172,12 @@ func RenderNetwork(n model.NodeConfig, cc model.ClusterConfig) string {
 		d.raw(4, "ipv4:")
 		d.kv(6, "dhcp", !f.Enabled)
 		if f.Enabled {
-			d.kv(6, "ipaddr", orDefault(f.IPAddr, "0.0.0.0"))
-			d.kv(6, "netmask", orDefault(f.IPMask, "0.0.0.0"))
+			// No address (bond member, VLAN parent, provider NIC): static
+			// with no ipaddr, and never a made-up zero netmask.
+			if addr, mask := strings.TrimSpace(f.IPAddr), strings.TrimSpace(f.IPMask); addr != "" || mask != "" {
+				d.kv(6, "ipaddr", addr)
+				d.kv(6, "netmask", mask)
+			}
 			if f.ID == n.DefaultIF.ID {
 				d.kv(6, "gateway", n.DefaultGateway)
 			} else {
@@ -194,11 +198,4 @@ func RenderTime(cc model.ClusterConfig) string {
 	d.kv(0, "version", "1.0")
 	d.kv(0, "timezone", cc.Timezone.Name)
 	return d.String()
-}
-
-func orDefault(s, def string) string {
-	if s == "" {
-		return def
-	}
-	return s
 }
