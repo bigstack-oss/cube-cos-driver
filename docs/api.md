@@ -1,12 +1,38 @@
 # REST API (v1)
 
-Base path: `/api/v1`. Errors return JSON `{"message": "..."}` with an
-appropriate status code. `{id}` is the cluster **short id** — the last 12
-characters of the cluster UUID.
+Base path: `/api/v1`. There is no sign-in: anyone who reaches the port can call
+every route.
 
-## `GET /api/v1/clusters`
+- `{id}` on a cluster route is the cluster **short id**, the last 12 characters
+  of the cluster UUID. `{id}` on a machine route is the machine id returned by
+  `POST /api/v1/machines`.
+- Path parameters accept `A-Z a-z 0-9 . _ -` only; anything else is
+  `400 {"message": "invalid <name>"}`.
+- Errors are JSON `{"message": "..."}` with the status code listed per route.
+  One route differs: `deploy/release/{hostname}` answers `{"error": "..."}`.
+- An unknown path under `/api/` is `404 {"message": "no such endpoint"}`.
+- A body that is not valid JSON is `400 {"message": "invalid JSON: ..."}` on
+  every route that reads one. Two routes treat a bad body as empty instead:
+  `POST .../deploy` (which then fails on the missing `confirm`) and
+  `POST .../enterprise/cluster-info`.
 
-List stored clusters.
+## Service
+
+| Route | Result |
+|---|---|
+| `GET /healthz` | `200`, plain text `ok`. |
+| `GET /api/v1/version` | `200 {"version": "<build version>"}` (`dev` for an unstamped build). |
+
+## Clusters
+
+| Route | Result |
+|---|---|
+| `GET /api/v1/clusters` | `200`, list of `{id, name, nodes[]}`. |
+| `GET /api/v1/clusters/{id}` | `200`, the stored `clusterDetail`. `404` if unknown. |
+| `PUT /api/v1/clusters/{id}` | Save and regenerate all snapshots. `200 {"message": "saved"}`. |
+| `DELETE /api/v1/clusters/{id}` | `204`. Removes the data dir, the zip and the exported snapshots, and clears the cluster's machine assignments. `404` if unknown. |
+| `GET /api/v1/clusters/{id}/download` | `200`, `application/zip` (`<clusterName>.zip`) holding `<id>/clusterDetail.json` and `<id>/<hostname>.snapshot` per node. `404` if unknown. |
+| `GET /api/v1/clusters/{id}/nodes/{hostname}/download` | `200`, one node's `.snapshot` (`application/octet-stream`). `404` if unknown. |
 
 ```json
 [
@@ -14,129 +40,526 @@ List stored clusters.
 ]
 ```
 
-## `PUT /api/v1/clusters/{id}`
+### `PUT /api/v1/clusters/{id}`
 
-Save a cluster and (re)generate all snapshots. Body is a `clusterDetail`
-document (same schema as the legacy tool; see the fixtures under
-`internal/generator/testdata/fixtures/`). Requirements:
+Body is a `clusterDetail` document (see the fixtures under
+`internal/generator/testdata/fixtures/`).
 
-- `{id}` must equal the last 12 chars of `clusterInfo.id`.
-- The detail must pass validation (unique hostnames, resolvable role
-  interfaces, HA settings when `HA: true`, …) — otherwise `400`.
+| Status | When |
+|---|---|
+| `200` | Saved. Generation is atomic: on failure the stored version is untouched. |
+| `400` | Body is not valid JSON; `{id}` is not the last 12 characters of `clusterInfo.id`; the detail fails validation (unique hostnames, resolvable role interfaces, HA settings when `HA: true`, ...); or an enabled interface has an IP address and no usable netmask (`node <host>: interface <if>: invalid or missing netmask ...`). |
+| `500` | Snapshot generation or the write failed. |
 
-Generation is atomic: on failure the previously stored version is untouched.
-Returns `200 {"message": "saved"}`.
+If the detail carries `clusterConfig.setReady` and no set-ready input is stored
+for the cluster yet, the save seeds it (see [Set-ready](#set-ready)).
 
 ```bash
 curl -X PUT -H 'Content-Type: application/json' \
   --data @clusterDetail.json http://localhost:3001/api/v1/clusters/aabbccddee01
 ```
 
-## `GET /api/v1/clusters/{id}`
-
-Full stored `clusterDetail` JSON. `404` if unknown.
-
-## `DELETE /api/v1/clusters/{id}`
-
-Remove the cluster: data dir, cluster zip, and exported flat snapshots.
-Returns `204`.
-
-## `GET /api/v1/clusters/{id}/download`
-
-The whole-cluster zip (`<clusterName>.zip` via Content-Disposition),
-containing `<id>/clusterDetail.json` and `<id>/<hostname>.snapshot` per node.
-
-## `GET /api/v1/clusters/{id}/nodes/{hostname}/download`
-
-A single node's `.snapshot` file.
-
 ## Machines (hardware inventory)
 
 A global pool of machines keyed by their BMC. Passwords are stored encrypted
-and never returned; responses carry `hasPassword` instead. Used to fetch
-hardware facts and (later) drive zero-touch install.
+and never returned; responses carry `hasPassword` instead.
 
-### `GET /api/v1/machines`
+A machine in a response:
 
-List machines (no secrets), each with its last-fetched `inventory` and
-`fetchState` (`idle` | `fetching` | `ok` | `error`).
+```json
+{
+  "id": "96dc0e883c770fc3",
+  "label": "cube-1",
+  "bmc": { "address": "10.0.0.11", "username": "admin", "cipher": 17 },
+  "hasPassword": true,
+  "inventory": {
+    "fetchedAt": "2026-12-24T05:31:08Z", "source": "redfish",
+    "manufacturer": "...", "model": "...", "serial": "...",
+    "cpuModel": "...", "cpuCount": 2, "cpuCores": 32, "memoryBytes": 137438953472,
+    "nics": [{ "name": "eth0", "mac": "02:00:00:00:00:01", "speedMbps": 10000, "up": true }],
+    "disks": [{ "name": "sda", "model": "...", "sizeBytes": 515396075520, "type": "SSD" }],
+    "cards": [{ "slot": "...", "name": "...", "type": "..." }]
+  },
+  "fetchState": "ok",
+  "fetchError": "",
+  "assignment": { "clusterId": "aabbccddee01", "hostname": "cube-1", "osDisk": "sda" },
+  "assignments": [{ "clusterId": "aabbccddee01", "hostname": "cube-1", "osDisk": "sda" }]
+}
+```
 
-### `POST /api/v1/machines`
+`assignment` is the first entry of `assignments`, kept for older clients.
 
-Create. Body: `{"label": "...", "bmc": {"address": "...", "username": "...", "password": "..."}}`.
-`address` may be `host` or `host:port`. `label` and `address` are required.
+`fetchState` is `idle`, `fetching`, `ok` or `error`. `inventory.source` is
+`redfish`, `ipmi`, `inspect` (reported by an inspect boot) or `simulated`.
+`bmc.cipher` pins the IPMI cipher suite; it is omitted when `0` (try all).
+NICs may also carry `pciAddr`, `pciVendor` and `carrier`; disks `tran` and
+`osEligible`.
 
-### `GET /api/v1/machines/{id}` · `PUT /api/v1/machines/{id}` · `DELETE /api/v1/machines/{id}`
+| Route | Result |
+|---|---|
+| `GET /api/v1/machines` | `200`, list of machines. |
+| `POST /api/v1/machines` | Create. `201` with the machine. |
+| `GET /api/v1/machines/{id}` | `200`, or `404`. |
+| `PUT /api/v1/machines/{id}` | Update. `200` with the machine, or `404`. |
+| `DELETE /api/v1/machines/{id}` | `204`, or `404`. |
+| `POST /api/v1/machines/{id}/fetch` | Start hardware discovery. `202`, or `404`. |
+| `PUT /api/v1/machines/{id}/assignment` | Bind to a cluster node. `200` with the machine. |
+| `DELETE /api/v1/machines/{id}/assignment` | Clear **all** of the machine's bindings. `200` with the machine, or `404`. |
+| `POST /api/v1/machines/import` | Bulk create from a file. |
+| `GET /api/v1/machines/import/template` | `200`, `text/csv` template (`machines-template.csv`). |
+| `POST /api/v1/machines/inspect` | Start an inspect boot. See [Inspect](#inspect). |
+| `GET /api/v1/machines/inspect` | Inspect progress. |
+| `POST /api/v1/machines/inventory-report` | Called by the inspect agent. |
 
-Get / update / delete. On `PUT`, omit `bmc.password` (or send `null`) to keep
-the stored password; send `""` to clear it.
+### `POST /api/v1/machines` and `PUT /api/v1/machines/{id}`
+
+Body: `{"label": "...", "bmc": {"address": "...", "username": "...", "password": "...", "cipher": 0}}`.
+`address` may be `host` or `host:port`. On `PUT`, omit `bmc.password` (or send
+`null`) to keep the stored password.
+
+Both calls contact the BMC before saving (up to 240 s) and store the inventory
+they read.
+
+| Status | When |
+|---|---|
+| `201` / `200` | Created / updated. |
+| `400` | Invalid JSON; `label` or `bmc.address` missing (create); or the store rejects the input. |
+| `404` | Unknown machine (`PUT`). |
+| `502` | The BMC could not be reached or refused the credentials. |
 
 ### `POST /api/v1/machines/{id}/fetch`
 
-Trigger asynchronous hardware discovery over the BMC (Redfish first, IPMI FRU
-fallback). Returns `202`; progress is visible via `fetchState` on subsequent
-`GET`s. A second fetch while one is in flight is a no-op `202`.
-
-Fetched `inventory` includes source, serial/manufacturer/model, CPU
-model/count/cores, memory, and lists of NICs (name/MAC/speed), disks
-(model/size/type), and PCIe cards.
-
-### `POST /api/v1/machines/import`
-
-Multipart upload (`file` field) of an `.xlsx` or `.csv` with header columns
-`label, bmc_address, bmc_username, bmc_password`. Bulk-creates machines and
-returns `{"created": N, "errors": [{"row": R, "message": "..."}]}`. A
-downloadable template is at `GET /api/v1/machines/import/template`.
+Asynchronous hardware discovery over the BMC (Redfish first, IPMI FRU
+fallback). `202 {"message": "fetch started"}`; progress shows in `fetchState`.
+A second call while one is running is `202 {"message": "fetch already in progress"}`.
 
 ### `PUT /api/v1/machines/{id}/assignment`
 
-Bind a machine to a cluster node. Body `{"clusterId": "...", "hostname": "...", "osDisk": "..."}`.
-Enforces 1:1: any other machine on the same node is unbound. `DELETE` on the
-same path clears the binding. Bindings for a cluster are also cleared when the
-cluster is deleted.
+Body `{"clusterId": "...", "hostname": "...", "osDisk": "..."}`. Any other
+machine bound to the same node is unbound. A machine may hold bindings in more
+than one cluster. `400` if `clusterId` or `hostname` is missing, `404` for an
+unknown machine. The cluster and hostname are not checked against stored
+clusters.
 
-## Deploy orchestration
+### `POST /api/v1/machines/import`
 
-Drive a fully-assigned cluster's nodes through PXE imaging (over IPMI) and the
-phone-home agent's snapshot apply. All nodes must be assigned first.
+Multipart upload (`file` field, at most 8 MiB in memory) of an `.xlsx` or
+`.csv` with header columns `label, bmc_address, bmc_username, bmc_password`.
+`200 {"created": N, "errors": [{"row": R, "message": "..."}]}` (`errors` is
+`null` when there are none). `400` for a missing `file` field, another file
+type, or an unreadable file. Imported machines are not verified against the BMC.
+
+## Deploy
+
+Drives a fully assigned cluster's nodes through network boot, preflight, restore
+(imaging), reboot and the snapshot apply.
+
+| Route | Result |
+|---|---|
+| `GET /api/v1/clusters/{id}/deploy/plan` | Dry run. |
+| `POST /api/v1/clusters/{id}/deploy` | Start. |
+| `GET /api/v1/clusters/{id}/deploy` | Status. `404` when the cluster has no deploy record. |
+| `POST /api/v1/clusters/{id}/deploy/cancel` | Cancel. |
+| `POST /api/v1/clusters/{id}/deploy/step/next` | Manual mode: authorize the next step. |
+| `POST /api/v1/clusters/{id}/deploy/preflight/rekick/{hostname}` | Re-run one node's preflight. |
+| `POST /api/v1/clusters/{id}/deploy/release/{hostname}` | Release one node's apply gate. |
+| `GET /api/v1/pxe/images` | Images the deploy and inspect can boot. |
 
 ### `GET /api/v1/clusters/{id}/deploy/plan`
 
-Dry-run: `{"allAssigned": bool, "nodes": [{hostname, assigned, machineLabel, bmcAddress, osDisk, macs}]}`.
-Returns `409` (with the same body) when not every node is assigned.
+```json
+{
+  "allAssigned": true,
+  "nodes": [
+    { "hostname": "cube-1", "assigned": true, "machineLabel": "cube-1",
+      "bmcAddress": "10.0.0.11", "osDisk": "sda", "macs": ["02:00:00:00:00:01"],
+      "conflict": "" }
+  ]
+}
+```
+
+`conflict` names another cluster whose running deploy already uses this node's
+machine; it is omitted when there is none. `200` when every node is assigned,
+`409` with the same body when not, `404` for an unknown cluster.
 
 ### `POST /api/v1/clusters/{id}/deploy`
 
-Body `{"confirm": true, "hostnames": [...optional subset...]}`. Requires
-`confirm`; `409` if any node is unassigned. Starts the deploy and returns the
-initial status (`202`).
+```json
+{ "confirm": true, "hostnames": ["cube-2"], "manual": false, "image": "",
+  "optOutRepair": false, "simulateAirgap": false }
+```
+
+| Field | Meaning |
+|---|---|
+| `confirm` | Required, must be `true`. |
+| `hostnames` | Optional subset of the cluster's nodes. Default: all. |
+| `manual` | Step-by-step deploy: each phase waits for `deploy/step/next`. |
+| `image` | PXE menu entry to boot (a `name` from `GET /api/v1/pxe/images`). Empty boots the current default. Ignored under `--simulate` without `--pxe-root`. |
+| `optOutRepair` | Validation aid: the node agent leaves the marker that turns cluster auto-repair off. |
+| `simulateAirgap` | Validation aid: the node agent blocks internet egress for the whole install. |
+
+| Status | When |
+|---|---|
+| `202` | Started; the body is the status document below. A running deploy of the same cluster is replaced, also while its servers are still booting from the network: the PXE default it holds is given back first. |
+| `400` | `confirm` is not `true`; `hostnames` matches no node; or a node has an enabled interface with an IP address and no usable netmask. |
+| `404` | Unknown cluster. |
+| `409` | A node has no machine assigned; a node's machine is in another cluster's running deploy; the driver has no PXE folder (`deploy refused: PXE_ROOT is not set ...`, not under `--simulate`); the PXE folder has no readable `grub.cfg` (`deploy refused: PXE_ROOT has no readable grub.cfg ...`); or the shared PXE default is held by another cluster's deploy or an inspect (`PXE default is busy ...`). Nothing is power-cycled. |
+| `500` | The deploy could not start for another reason, for example an `image` that is not a menu entry (`no menuentry ...`). |
 
 ### `GET /api/v1/clusters/{id}/deploy`
 
-Current status: `{clusterId, startedAt, nodes: {<hostname>: {state, message, preflight[]}}}`.
-States: `pending → bmc-preflight → set-boot-pxe → power-cycle → netbooting →
-imaging → imaged → checked-in → net-preflight → applying → applied → done`
-(or `error`).
+```json
+{
+  "clusterId": "aabbccddee01",
+  "startedAt": "2026-12-24T05:31:04Z",
+  "master": "cube-1",
+  "nodes": {
+    "cube-1": {
+      "hostname": "cube-1",
+      "machineId": "96dc0e883c770fc3",
+      "state": "preflight-ok",
+      "message": "",
+      "errCode": "",
+      "preflight": [{ "target": "gateway 10.0.0.254", "ok": true, "detail": "" }],
+      "installerPreflight": {
+        "carrierOk": true, "clockSkewSec": 0.5, "passed": true,
+        "matrix": [{ "target": "gateway", "ok": true }],
+        "reportedAt": "2026-12-24T05:31:08Z"
+      },
+      "rekickSeq": 0,
+      "gates": [1, 2, 3],
+      "gateAck": [1, 2],
+      "selAnchor": 0,
+      "updatedAt": "2026-12-24T05:31:08Z",
+      "light1": "green",
+      "light2": "off",
+      "phase": "preflight-net",
+      "progress": [
+        { "name": "preflight", "status": "done" },
+        { "name": "restore", "status": "pending" },
+        { "name": "reboot", "status": "pending" },
+        { "name": "apply", "status": "pending" },
+        { "name": "set-ready", "status": "pending" }
+      ]
+    }
+  },
+  "verifyTargets": ["10.0.0.1", "10.0.0.2", "10.0.0.3"],
+  "clusterReady": false,
+  "verify": [{ "target": "reach 10.0.0.1", "ok": true }],
+  "setReadyDone": false,
+  "manual": true,
+  "manualStep": 1,
+  "canAdvance": false,
+  "optOutRepair": false,
+  "simulateAirgap": false
+}
+```
+
+Deploy fields:
+
+| Field | Meaning |
+|---|---|
+| `master` | The node that applies first; the others wait for it. |
+| `verifyTargets` | Control addresses checked from the driver once every node is `done`. |
+| `clusterReady`, `verify` | Result of that check. `verify` is absent until it has run. |
+| `setReadyDone` | The master reported that `cluster set_ready` finished. |
+| `manual`, `manualStep` | Manual mode and its step: 1 preflight, 2 restore, 3 reboot, 4 apply master, 5 apply the rest, 6 set-ready. `manualStep` is omitted in automatic mode. |
+| `canAdvance` | Manual mode: the current step is complete, so `deploy/step/next` will be accepted. |
+| `optOutRepair`, `simulateAirgap` | Echo of the start request; omitted when `false`. |
+
+Node fields:
+
+| Field | Meaning |
+|---|---|
+| `state` | See the state list below. |
+| `message`, `errCode` | Set on `error`. `errCode` is also set while a preflight is failing. Omitted when empty. |
+| `preflight` | Checks the OS-phase agent reported with `agents/report`. |
+| `installerPreflight` | The installer's network preflight: link carrier, clock skew and the ping matrix. |
+| `rekickSeq` | Counts preflight re-runs asked for this node. |
+| `gates`, `gateAck` | Gate stages authorized for the node (1 restore, 2 reboot, 3 apply, 4 set-ready) and those confirmed readable on its BMC. |
+| `selAnchor` | The BMC event-log record this deploy counts from. |
+| `light1`, `light2` | `off`, `yellow`, `green` or `red`: the network preflight gate and the apply gate. |
+| `phase` | `boot`, `preflight-net`, `time`, `wait-for-master`, `applying`, `done` or `error`. |
+| `progress` | Cells `preflight`, `restore`, `reboot`, `apply`, plus `set-ready` on the master; each `pending`, `active`, `done` or `error`. |
+
+Empty optional fields are omitted from the response.
+
+**Node states**, in order:
+
+| State | Meaning |
+|---|---|
+| `pending` | Waiting for its staggered start. |
+| `bmc-preflight` | Checking that the BMC answers. |
+| `set-boot-pxe` | Setting the network-boot flag. |
+| `power-cycle` | Power-cycling the server. |
+| `netbooting` | Waiting for the installer to boot and check in. |
+| `preflighting` | Installer is configuring the network and running the ping matrix. |
+| `preflight-ok` | Preflight passed; waiting for the restore gate. |
+| `restoring` | Imaging the OS disk. |
+| `rebooting` | Restore finished; booting the installed OS. |
+| `checked-in` | Installed agent checked in; waiting for the apply gate. |
+| `waiting-controller` | A non-master node waiting for the master to finish. |
+| `applying` | Applying the snapshot. |
+| `applied` | Apply finished. |
+| `done` | Finished. |
+| `error` | Failed or cancelled; see `errCode`. |
+
+`imaging`, `imaged` and `net-preflight` are legacy states. `imaging` and
+`imaged` still appear when the driver sees the install media being fetched from
+the PXE server before the installer checks in, and under `--simulate`.
+
+**Error codes** (`errCode`):
+
+| Code | Meaning |
+|---|---|
+| `BMC_UNREACHABLE` | The BMC did not answer over IPMI. |
+| `BMC_AUTH` | The BMC refused the credentials. |
+| `BMC_BOOTDEV` | Setting the network-boot flag failed. |
+| `BMC_POWER` | Power on or power cycle failed. |
+| `PXE_NO_LEASE` | No DHCP lease seen for the node's MACs. |
+| `PXE_TIMEOUT` | The installer never booted or never finished fetching. |
+| `PF_CARRIER` | A bond member has no link. |
+| `PF_PING` | A peer or the gateway is unreachable. |
+| `PF_CLOCK_SKEW` | Clock skew is over the limit (5 s). |
+| `PF_TOPOLOGY` | The bond, VLAN or address could not be configured. |
+| `PF_TIMEOUT` | The ping matrix never converged. |
+| `APPLY_DOWNLOAD` | The snapshot could not be fetched. |
+| `APPLY_FAILED` | The snapshot apply failed. |
+| `APPLY_TIMEOUT` | The apply never completed. |
+| `CANCELLED` | The deploy was cancelled. |
+| `DRIVER_RESTARTED` | The driver restarted while the deploy was running. The deploy is not resumed. |
+| `INTERNAL` | Driver error. |
 
 ### `POST /api/v1/clusters/{id}/deploy/cancel`
 
-Stops stepping (does not force-power-off a running install).
+Stops the driver's work on the deploy and marks every node that is not `done`
+or `error` as `error` with `errCode: CANCELLED`. `200 {"message": "cancelled"}`
+at once, also when the cluster has no deploy.
 
-### `POST /api/v1/agents/checkin`
+The servers stay powered on. For each node that was already set to boot from
+the network and whose installed system is not up yet, the driver then sets the
+boot device back to disk on the BMC, in the background. If that call fails,
+the node's `message` gains `boot device not set back to disk (...)`. A node
+that fails on its own in the same window gets the same call.
 
-Called by `phone-home-agent`. Body `{macs, serial}`; the server matches MACs to
-an appointment and returns `{appointed, clusterId, hostname, snapshotUrl,
-serverTimeUTC, preflight:{gateway, dns[], server, peers[]}}`, advancing that
-node to `checked-in`.
+### After a driver restart
 
-### `POST /api/v1/agents/report`
+A deploy does not survive a restart of the driver. At start-up every node that
+was not `done` or `error` becomes `error` with `errCode: DRIVER_RESTARTED` and
+the message `interrupted by a driver restart — the deploy was not resumed;
+start it again`. If the stopped driver had switched the PXE default for a boot,
+`grub.cfg` is put back and the lock is removed. Nothing is sent to the BMCs.
 
-Agent progress: `{clusterId, hostname, state, message, preflight[]}` — advances
-the node's deploy state (net-preflight results, applying/applied/error).
+`GET .../deploy` still returns the record. `deploy/step/next` and
+`deploy/preflight/rekick/{hostname}` answer `409` (`no active deploy ...`), and
+cancel answers `200` without changing the record. Start the deploy again with
+`POST .../deploy`.
 
-## `GET /healthz`
+### `POST /api/v1/clusters/{id}/deploy/step/next`
 
-Liveness probe; returns `200 ok`.
+Manual mode only. `200 {"message": "advanced", "manualStep": N}`. `409` when
+there is no deploy in memory for the cluster, the deploy is not manual, or the
+current step is not complete (`canAdvance` is `false`). At the last step it
+returns `200` with the unchanged step.
+
+### `POST /api/v1/clusters/{id}/deploy/preflight/rekick/{hostname}`
+
+Asks the node's installer to redo its preflight from check-in, without a
+reboot; use it after fixing the cluster configuration.
+`200 {"message": "preflight re-run requested", "rekickSeq": N}`. `409` when
+there is no deploy in memory, the node is not part of it, or the node is not in
+`netbooting`, `preflighting` or `preflight-ok`.
+
+### `POST /api/v1/clusters/{id}/deploy/release/{hostname}`
+
+Writes the apply gate to one node's BMC so that node applies (one-by-one
+deploys). `200 {"message": "released", "hostname": "..."}`. Failures are
+`400 {"error": "..."}`: the node is not in the deploy, the driver has no BMC
+gate writer (`--simulate`), or the BMC write failed.
+
+### `GET /api/v1/pxe/images`
+
+`200 {"images": [{"name": "<menu entry>", "default": true}]}`. The list is
+empty when the driver runs without `--pxe-root` or the folder has no readable
+`grub.cfg`; a deploy is then refused with `409` (see the start route).
+
+## Set-ready
+
+The last step of a deploy: the master runs `cluster set_ready` with this input.
+
+| Route | Result |
+|---|---|
+| `POST /api/v1/clusters/{id}/set-ready` | Store the input. `200 {"ok": true}`; `400` for invalid JSON. |
+| `GET /api/v1/clusters/{id}/set-ready` | `200` with the stored input and its result. Always answers, with zero values when nothing is stored. |
+
+```json
+{ "createExternal": true, "cidr": "10.0.0.0/24", "gateway": "10.0.0.1",
+  "ipRange": "10.0.0.10-10.0.0.20" }
+```
+
+`cidr`, `gateway` and `ipRange` describe the shared external network and are
+dropped when `createExternal` is `false`. A submit clears any earlier result,
+and the input is also written into the cluster definition
+(`clusterConfig.setReady`).
+
+`GET` adds `trigger`, `ready` and `message`. `trigger` is `true` only after a
+submit, once every node of the deploy is `done` and, in manual mode, the deploy
+has reached step 6. `ready` and `message` are the master's result.
+
+## Inspect
+
+An inspect boots machines into the installer only to report their hardware; it
+never writes a disk.
+
+### `POST /api/v1/machines/inspect`
+
+Body `{"ids": ["<machine id>", ...], "image": ""}`. `image` is as for a deploy.
+Unknown ids are skipped.
+
+| Status | When |
+|---|---|
+| `202` | `{"started": N}`. The machines are power-cycled. |
+| `400` | Invalid JSON, or none of the ids is a known machine. |
+| `409` | The PXE default could not be switched: held by a deploy or another inspect (`PXE default is busy ...`), the PXE folder has no readable `grub.cfg`, or `image` is not a menu entry. Without `--pxe-root` an inspect is not refused; it boots whatever the PXE server offers by default. |
+
+### `GET /api/v1/machines/inspect`
+
+`200`, list of `{machineId, label, state, message, updatedAt}`. `state` is
+`booting`, `reported` or `error`. A machine that does not report within 15
+minutes becomes `error`.
+
+### `POST /api/v1/machines/inventory-report`
+
+Called by the inspect agent. Body `{serial, macs[], manufacturer, model,
+cpuModel, cpuCount, memoryBytes, nics[], disks[], cards[]}`. The machine is
+matched by serial, then by NIC MAC, against inventory already stored.
+`200 {"matched": true}` stores the inventory and marks the inspect `reported`;
+`200 {"matched": false}` when nothing matches. `400` for invalid JSON.
+
+## Agent routes
+
+Called by `phone-home-agent` on the nodes, not by operators. The installer
+phase runs before the disk is imaged; the OS phase runs on the installed
+system. Routes that take `{macs, serial}` match the node by NIC MAC, then by
+board serial, against assigned machines.
+
+| Route | Phase | Request | Response (`200`) |
+|---|---|---|---|
+| `POST /api/v1/agents/preflight/checkin` | installer | `{macs, serial}` | `{appointed, clusterId, hostname, serverTimeUTC, bundle, snapshotUrl, isMaster, optOutRepair, simulateAirgap, osDisk, inspect}` |
+| `POST /api/v1/agents/preflight/report` | installer | `{clusterId, hostname, carrierOk, clockSkewSec, matrix[], passed}` | `{message, rekickSeq}` |
+| `POST /api/v1/agents/preflight/greenlight` | installer | `{clusterId, hostname}` | `{clear}` |
+| `POST /api/v1/agents/restore-done` | installer | `{macs, serial}` | `{ok, proceed}` |
+| `GET /api/v1/agents/binary` | installer | | The agent binary the driver ships (`application/octet-stream`). |
+| `GET /api/v1/agents/binary.sha256` | installer | | Its SHA-256, hex, plain text. |
+| `POST /api/v1/agents/apply-started` | OS | `{macs, serial}` | `{ok, proceed, isMaster, optOutRepair}` |
+| `POST /api/v1/agents/wait-master` | OS | `{macs, serial}` | `{ok}` |
+| `POST /api/v1/agents/checkin` | OS | `{macs, serial}` | `{appointed, hold, clusterId, hostname, snapshotUrl, serverTimeUTC, preflight: {gateway, dns[], server, peers[]}}` |
+| `POST /api/v1/agents/report` | OS | `{clusterId, hostname, state, message, preflight[]}` | `{message}` |
+| `POST /api/v1/agents/applied` | OS | `{clusterId, hostname, isMaster, macs, serial}` | `{ok}` |
+| `POST /api/v1/agents/apply-failed` | OS | `{clusterId, hostname, message, macs, serial}` | `{ok}` |
+| `POST /api/v1/agents/ready` | OS | `{clusterId, hostname, ok, message}` | `{ok}` |
+
+- A node that matches no assigned machine, or whose cluster has no running
+  deploy, gets `200` with `appointed: false` (check-ins) or `ok: false`
+  (`restore-done`, `apply-started`, `wait-master`). It is never told to image
+  itself outside a running deploy.
+- `preflight/checkin` answers `inspect: true` for a machine in an inspect boot.
+- `preflight/report`, `preflight/greenlight` and `report` return `400` when
+  `clusterId` or `hostname` is missing. Invalid JSON is `400` on every route.
+- `report` sets the node's `state` as given.
+- `applied` and `apply-failed` prefer the MAC or serial match over the
+  `clusterId` and `hostname` in the body.
+- `binary` and `binary.sha256` return `404` when the driver has no agent binary
+  beside it (or at `--agent-bin`).
+
+## Enterprise modules
+
+Installs and uninstalls the enterprise modules on a deployed cluster over SSH.
+`module` is `appfw`, `cmp` or `advisor`. The install document and its `params`
+use Go field names (`ClusterID`, `Params.Project`), not camelCase.
+
+| Route | Result |
+|---|---|
+| `GET /api/v1/enterprise/artifacts` | `200 {"AppFW": [], "CMP": [], "Advisor": []}`: file names found under the images folder. |
+| `GET /api/v1/enterprise/dir` | `200 {imageDir, mounted, appfwCount, cmpCount, advisorCount}`. |
+| `PUT /api/v1/enterprise/dir` | Body `{"imageDir": "/abs/path"}`. `200` with the same document; `400` when the path is empty or not a directory. |
+| `GET /api/v1/enterprise/matrix` | `200`, list of support manifests (`name`, `match`, `appfw`, `import`, `modules`, ...). |
+| `GET /api/v1/enterprise/installs` | `200`, list of all install records. |
+| `GET /api/v1/enterprise/step-stats` | `200 {"stepDurations": {...}}`: past step durations, for progress estimates. |
+| `POST /api/v1/clusters/{id}/enterprise/cluster-info` | Query the cluster before an install. |
+| `POST /api/v1/clusters/{id}/enterprise/install` | Start an install. |
+| `POST /api/v1/clusters/{id}/enterprise/uninstall` | Start an uninstall. |
+| `GET /api/v1/clusters/{id}/enterprise/install?module=<m>` | `200` with the install record; `404` when there is none. |
+| `POST /api/v1/clusters/{id}/enterprise/install/step/next?module=<m>` | Manual mode: run the next step. `200` with the record; `409` when there is no record or it is not manual. |
+| `POST /api/v1/clusters/{id}/enterprise/install/cancel?module=<m>` | `202 {"message": "cancelled"}`, also when nothing is running. |
+
+The target is the cluster's virtual IP, or its first management IP. Send `vip`
+to target an address directly; `{id}` is then only the key the record is stored
+under. An empty `password` uses the cluster's default.
+
+### `POST /api/v1/clusters/{id}/enterprise/cluster-info`
+
+Body `{"password": "", "vip": "", "framework": ""}`, all optional.
+`200 {projects[], networks[], airgapSupported, suggestedLBIP, suggestedStorage,
+version, manifest, manifests[], manifestOSImage, suggestedAdvisorPool[],
+suggestedAdvisorLBIP}`. `404` unknown cluster (without `vip`), `400` when the
+cluster has no address to connect to, `502` when the cluster query fails.
+
+### `POST /api/v1/clusters/{id}/enterprise/install`
+
+```json
+{ "module": "cmp", "params": { "Project": "appfw", "AppFile": "cube-portal-x.pigz" },
+  "manual": false, "simulateAirgap": false, "password": "", "manifest": "",
+  "lab": false, "vip": "", "providerKey": "" }
+```
+
+`params` fields: `Project`, `Framework`, `PublicNet`, `MgmtNet`, `LBIP`,
+`OSImage`, `ExtpackFile`, `FsImage`, `LBImage`, `AppFile`, `StorageBackend`,
+and for the Advisor `AdvisorFile`, `AdvisorLBIP`, `AdvisorPool`,
+`AdvisorBaseURL`, `AdvisorProviderURL`, `AdvisorProviderModel`,
+`AdvisorUpdates` (`Enabled`, `Storage`, `StorageClass`, `HostPath`,
+`QuotaGiB`). `Project` and `Framework` default to each other. `providerKey` is
+used for the run and never stored in the record. `lab` turns support-matrix
+refusals into warnings.
+
+| Status | When |
+|---|---|
+| `202` | Started; the body is the install record. |
+| `400` | Invalid JSON; unknown `module`; a required parameter is missing (`Project`; `OSImage` for `appfw`; `AppFile` for `cmp`; `AdvisorFile` and `AdvisorLBIP` for `advisor`); `AdvisorUpdates` is invalid; unknown `manifest`; the support matrix refuses the module or file; or the cluster has no address to connect to. |
+| `404` | Unknown cluster (without `vip`). |
+| `409` | The run could not start: an install or uninstall is already running for this cluster and module, the SSH connection to the cluster failed, or the record could not be saved. |
+| `500` | The provider key could not be staged. |
+
+The install record:
+
+```json
+{ "ClusterID": "aabbccddee01", "Module": "cmp", "Op": "install", "Host": "10.0.0.100",
+  "StartedAt": "...", "Manual": false, "ManualStep": 0, "SimulateAirgap": false,
+  "Params": { "Project": "appfw" },
+  "Steps": [{ "Name": "...", "Title": "...", "State": "done", "Output": "...",
+              "Err": "", "StartedAt": "...", "FinishedAt": "..." }],
+  "Current": 0, "State": "running", "Portal": "", "Warnings": null,
+  "Manifest": "v3.2.0", "Lab": false }
+```
+
+`State` is `running`, `done`, `error` or `cancelled`. A step `State` is
+`pending`, `active`, `done`, `error` or `skipped`.
+
+### `POST /api/v1/clusters/{id}/enterprise/uninstall`
+
+Body `{"module": "...", "params": {...}, "manual": false, "password": "", "vip": ""}`.
+`params.Project` defaults to `appfw`. Same status codes as an install, without
+the required-parameter and manifest checks. The record has `Op: "uninstall"`.
+
+## Host file browser
+
+Used by the UI to pick the enterprise images folder on the driver host.
+
+| Route | Result |
+|---|---|
+| `GET /api/v1/fs/dirs?path=/abs` | `200 {path, parent, dirs[]}`; `path` defaults to `/`. `400` when the path is not absolute or cannot be read. |
+| `GET /api/v1/fs/devices` | `200 {"devices": [{name, size, fstype, label, mountpoint, removable}]}`. `500` when `lsblk` fails. |
+| `POST /api/v1/fs/mount` | Body `{"device": "/dev/sdb1"}`. `200 {"mountpoint": "..."}`. `400` when the device is not a `/dev/` path or does not exist; `502` when the mount fails. |
 
 ## Node-side pull (pxeserver mode)
 
