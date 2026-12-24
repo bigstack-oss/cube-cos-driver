@@ -17,8 +17,9 @@ Serial-over-LAN is not available on all board families (e.g. the sky lab's
 MegaRAC SP-X boards), so the orchestration design must never depend on
 console interaction. It doesn't need to:
 
-- **Power/boot control is plain IPMI** — `chassis power …` and one-time
-  `bootdev pxe` work without SoL. No BIOS/installer interaction is needed;
+- **Power/boot control is plain IPMI** — `chassis power …` and a persistent
+  EFI network-boot flag (set back to disk after imaging) work without SoL.
+  No BIOS/installer interaction is needed;
   PXE imaging is unattended once the pxelinux entry is in place.
 - **Imaging-phase observability comes from the pxeserver itself** — the
   orchestrator runs next to dnsmasq/lighttpd and sees DHCP leases (also the
@@ -111,8 +112,9 @@ On the lab pxeserver + sky nodes:
    console-free loop and pins down what the productized agent needs.
 2. **Per-MAC pxelinux binding**: per-node PXE entries with kernel args on the
    lab pxeserver; confirm MAC learning from dnsmasq leases.
-3. **IPMI-only control check on MegaRAC SP-X**: power + one-time bootdev pxe
-   without SoL (expected to work; confirm).
+3. **IPMI-only control check on MegaRAC SP-X**: power + bootdev pxe without
+   SoL (done: these boards ignore the one-time flag, so the driver sets a
+   persistent one and resets it to disk).
 4. (Enrichment) Redfish NIC/MAC inventory quality on MegaRAC SP-X vs iDRAC8.
 
 Items 1–2 shape the orchestrator design; 3 de-risks the sky boards; 4 is

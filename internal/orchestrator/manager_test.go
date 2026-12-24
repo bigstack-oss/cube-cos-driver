@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -601,5 +602,175 @@ func TestStaleInspectTimeoutSparesNewerRun(t *testing.T) {
 	time.Sleep(200 * time.Millisecond) // past the second run's own timer
 	if got := state(); got != "error" {
 		t.Fatalf("newer inspect should expire on its own timer, state %q", got)
+	}
+}
+
+// diskCalls counts the "disk" boot-device calls per machine ID.
+func diskCalls(exec *FakeExecutor) map[string]int {
+	out := map[string]int{}
+	for _, c := range exec.BootCalls() {
+		if c.Device == "disk" {
+			out[c.MachineID]++
+		}
+	}
+	return out
+}
+
+func waitDiskCalls(t *testing.T, exec *FakeExecutor, machineID string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if diskCalls(exec)[machineID] >= want {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("machine %s: want %d disk boot-device call(s), got %v (all calls %v)", machineID, want, diskCalls(exec)[machineID], exec.BootCalls())
+}
+
+// The install boot arms a persistent network boot. Cancel must set the boot
+// device back to disk for every node that was armed and not yet reset by
+// restore-done; a node that never got armed, or already finished, is left alone.
+func TestCancelResetsBootDeviceForArmedNodes(t *testing.T) {
+	exec := NewFakeExecutor()
+	exec.StepsToDone = 100000
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The stagger holds the third node at pending (never armed).
+	m := NewManager(store, exec, Config{PollInterval: time.Millisecond, StageTimeout: 5 * time.Second, PowerStagger: 300 * time.Millisecond})
+	nodes := []Node{
+		{Hostname: "armed", MachineID: "m1"},
+		{Hostname: "finished", MachineID: "m2"},
+		{Hostname: "waiting", MachineID: "m3"},
+	}
+	// Start order is the slice order: armed (0s), finished (0.3s), waiting (0.6s).
+	if _, err := m.Start("clx", nodes, "armed", nil, false, "", false, false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, m, "clx", "armed", StateNetbooting)
+	waitFor(t, m, "clx", "finished", StateNetbooting)
+	m.Report("clx", "finished", StateDone, "", nil)
+	if got := m.state("clx", "waiting"); got != StatePending {
+		t.Fatalf("third node should still be pending, got %s", got)
+	}
+	before := diskCalls(exec)
+
+	m.Cancel("clx")
+
+	waitDiskCalls(t, exec, "m1", before["m1"]+1)
+	time.Sleep(50 * time.Millisecond)
+	after := diskCalls(exec)
+	if after["m1"] != before["m1"]+1 {
+		t.Fatalf("armed node: want exactly one disk call on cancel, got %d", after["m1"]-before["m1"])
+	}
+	if after["m2"] != before["m2"] {
+		t.Fatalf("finished node must not be touched on cancel: %d new disk calls", after["m2"]-before["m2"])
+	}
+	if after["m3"] != 0 {
+		t.Fatalf("never-armed node must not be touched on cancel: %d disk calls", after["m3"])
+	}
+	d, _ := m.Status("clx")
+	if nd := d.Nodes["armed"]; nd.State != StateError || nd.ErrCode != ErrCancelled {
+		t.Fatalf("armed node should be cancelled, got %s/%s", nd.State, nd.ErrCode)
+	}
+}
+
+// A node that fails after the install boot was armed and before restore-done
+// gets its boot device set back to disk; one that fails earlier or later does not.
+func TestFailedNodeBeforeRestoreDoneResetsBootDevice(t *testing.T) {
+	exec := NewFakeExecutor()
+	exec.StepsToDone = 100000
+	exec.FailPreflight["nobmc"] = true
+	m := newTestManager(t, exec)
+	nodes := []Node{
+		{Hostname: "pf", MachineID: "m1"},
+		{Hostname: "oob", MachineID: "m2"},
+		{Hostname: "nobmc", MachineID: "m3"},
+		{Hostname: "late", MachineID: "m4"},
+	}
+	if _, err := m.Start("clf", nodes, "pf", nil, false, "", false, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{"pf", "oob", "late"} {
+		waitFor(t, m, "clf", h, StateNetbooting)
+	}
+	waitFor(t, m, "clf", "nobmc", StateError)
+	m.Report("clf", "late", StateApplying, "", nil) // past the reboot: already on disk
+
+	m.PreflightFail("clf", "pf", ErrPFTimeout, "matrix never converged")
+	m.MergeSEL("clf", "oob", SELStatus{Phase: "error", Result: "error", Detail: "restore failed"})
+	m.ApplyFailed("clf", "late", "apply failed")
+
+	waitDiskCalls(t, exec, "m1", 1)
+	waitDiskCalls(t, exec, "m2", 1)
+	time.Sleep(50 * time.Millisecond)
+	got := diskCalls(exec)
+	if got["m1"] != 1 || got["m2"] != 1 {
+		t.Fatalf("want one disk call each for the failed pre-restore nodes, got %v", got)
+	}
+	if got["m3"] != 0 {
+		t.Fatalf("node that failed before the install boot was armed must not be touched, got %d", got["m3"])
+	}
+	if got["m4"] != 0 {
+		t.Fatalf("node that failed after the reboot must not be touched, got %d", got["m4"])
+	}
+	m.Cancel("clf")
+}
+
+// The PXE timeout (the orchestrator's own failure path) also resets the boot device.
+func TestPXETimeoutResetsBootDevice(t *testing.T) {
+	exec := NewFakeExecutor()
+	exec.StepsToDone = 100000
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(store, exec, Config{PollInterval: time.Millisecond, StageTimeout: 30 * time.Millisecond})
+	if _, err := m.Start("clt", []Node{{Hostname: "n1", MachineID: "m1"}}, "n1", nil, false, "", false, false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, m, "clt", "n1", StateError)
+	waitDiskCalls(t, exec, "m1", 1)
+}
+
+// A BMC that is slow and then errors must not hold up the cancel; the failure
+// is shown on the node.
+func TestCancelNotBlockedByBMCError(t *testing.T) {
+	exec := NewFakeExecutor()
+	exec.StepsToDone = 100000
+	exec.BootDiskDelay = 300 * time.Millisecond
+	exec.BootDiskErr["m1"] = errors.New("bmc session unavailable")
+	m := newTestManager(t, exec)
+	if _, err := m.Start("clb", []Node{{Hostname: "n1", MachineID: "m1"}}, "n1", nil, false, "", false, false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, m, "clb", "n1", StateNetbooting)
+
+	start := time.Now()
+	m.Cancel("clb")
+	if took := time.Since(start); took > 100*time.Millisecond {
+		t.Fatalf("cancel waited on the BMC: %s", took)
+	}
+	d, _ := m.Status("clb")
+	if nd := d.Nodes["n1"]; nd.State != StateError || nd.ErrCode != ErrCancelled {
+		t.Fatalf("node should be cancelled at once, got %s/%s", nd.State, nd.ErrCode)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		d, _ = m.Status("clb")
+		if strings.Contains(d.Nodes["n1"].Message, "bmc session unavailable") {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	nd := d.Nodes["n1"]
+	if !strings.Contains(nd.Message, "boot device") || !strings.Contains(nd.Message, "bmc session unavailable") {
+		t.Fatalf("boot-device failure not shown on the node: %q", nd.Message)
+	}
+	if nd.ErrCode != ErrCancelled {
+		t.Fatalf("error code changed to %s", nd.ErrCode)
 	}
 }

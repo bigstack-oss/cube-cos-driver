@@ -1106,12 +1106,47 @@ func (m *Manager) Cancel(clusterID string) {
 	if d := m.deploys[clusterID]; d != nil {
 		for _, nd := range d.Nodes {
 			if nd.State != StateDone && nd.State != StateError {
+				if bootArmed(nd.State) {
+					go m.resetBootDisk(d, nd.Hostname)
+				}
 				nd.State = StateError
 				nd.ErrCode = ErrCancelled
 				nd.Message = "deploy cancelled by operator"
 				nd.UpdatedAt = nowUTC()
 			}
 		}
+		m.persistLocked(d)
+	}
+}
+
+// resetBootDisk sets a cancelled or failed node's boot device back to disk;
+// the install boot's network-boot flag is persistent. Best effort: a failure
+// is logged and shown on the node.
+func (m *Manager) resetBootDisk(d *Deploy, hostname string) {
+	m.mu.Lock()
+	n, ok := m.nodes[d.ClusterID][hostname]
+	current := m.deploys[d.ClusterID] == d
+	m.mu.Unlock()
+	if !current {
+		return // a newer run owns the node's boot device
+	}
+	err := errors.New("BMC details not loaded")
+	if ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		err = m.exec.SetBootDisk(ctx, n)
+	}
+	if err == nil {
+		return
+	}
+	log.Printf("orchestrator: set boot device to disk for %s: %s", logSafe(hostname), logSafe(err.Error()))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.deploys[d.ClusterID] != d {
+		return
+	}
+	if nd := d.Nodes[hostname]; nd != nil && nd.State == StateError {
+		nd.Message += "; boot device not set back to disk (" + err.Error() + "): the server boots from the network until it is set on the BMC"
 		m.persistLocked(d)
 	}
 }
@@ -1199,9 +1234,13 @@ func (m *Manager) set(clusterID, hostname string, fn func(*NodeDeploy)) {
 	if nd == nil {
 		return
 	}
+	prev := nd.State
 	fn(nd)
 	nd.UpdatedAt = nowUTC()
 	m.persistLocked(d)
+	if nd.State == StateError && bootArmed(prev) {
+		go m.resetBootDisk(d, hostname)
+	}
 }
 
 func (m *Manager) persistLocked(d *Deploy) {

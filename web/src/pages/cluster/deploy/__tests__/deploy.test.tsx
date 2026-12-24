@@ -138,4 +138,43 @@ describe('DeployProgress', () => {
     expect(screen.getByText('bmc unreachable')).toBeTruthy()
     expect(screen.getByText(/gateway 10.0.0.254/)).toBeTruthy()
   })
+
+  it('asks before cancelling and says the servers stay powered on', async () => {
+    const user = userEvent.setup()
+    const deploy: Deploy = {
+      clusterId: 'c1',
+      startedAt: '2026-07-24T00:00:00Z',
+      nodes: {
+        'cube-1': {
+          hostname: 'cube-1',
+          machineId: 'm1',
+          state: 'netbooting',
+          updatedAt: '',
+          light1: 'off',
+          light2: 'off',
+          phase: 'boot',
+        },
+      },
+    }
+    fetchMock.mockImplementation(
+      async () => new Response(JSON.stringify(deploy), { status: 200 }),
+    )
+    const cancelPosts = () =>
+      fetchMock.mock.calls.filter(
+        (c) =>
+          typeof c[0] === 'string' &&
+          (c[0] as string).endsWith('/deploy/cancel') &&
+          (c[1] as RequestInit | undefined)?.method === 'POST',
+      )
+    render(<DeployProgress clusterId="c1" />)
+    await waitFor(() => expect(screen.getByText('cube-1')).toBeTruthy())
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByText(/stay powered on/)).toBeTruthy()
+    expect(screen.getByText(/back to disk/)).toBeTruthy()
+    expect(cancelPosts()).toHaveLength(0)
+
+    await user.click(screen.getByRole('button', { name: 'Cancel deployment' }))
+    await waitFor(() => expect(cancelPosts()).toHaveLength(1))
+  })
 })

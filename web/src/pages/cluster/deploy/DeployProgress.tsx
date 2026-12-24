@@ -1,5 +1,5 @@
 // Live per-node deploy progress, polled while any node is still stepping.
-import { CosButton, CosTag } from '@cube-frontend/ui-library'
+import { CosButton, CosModal, CosTag } from '@cube-frontend/ui-library'
 import { useEffect, useRef, useState } from 'react'
 import {
   advanceStep,
@@ -178,6 +178,7 @@ export const DeployProgress = (props: DeployProgressProps) => {
   const { clusterId, reloadSignal } = props
   const [deploy, setDeploy] = useState<Deploy | null>(null)
   const [showReport, setShowReport] = useState(false)
+  const [confirmCancel, setConfirmCancel] = useState(false)
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const refresh = () => getDeployStatus(clusterId).then(setDeploy).catch(() => {})
@@ -231,12 +232,34 @@ export const DeployProgress = (props: DeployProgressProps) => {
           <CosButton
             type="warning"
             size="sm"
-            onClick={() => cancelDeploy(clusterId).then(refresh)}
+            onClick={() => setConfirmCancel(true)}
           >
             Cancel
           </CosButton>
         )}
       </div>
+      {confirmCancel && (
+        <CosModal
+          isOpen
+          title="Cancel deployment"
+          size="sm"
+          actionText="Cancel deployment"
+          isCancelButtonVisible={false}
+          onActionClick={() => {
+            setConfirmCancel(false)
+            cancelDeploy(clusterId).then(refresh)
+          }}
+          onCloseClick={() => setConfirmCancel(false)}
+        >
+          <p className="secondary-body4">
+            The driver stops this deployment and sets each server&apos;s boot
+            device back to disk. The servers stay powered on in whatever state
+            they reached; a server that was being imaged may not boot. To
+            power them off, use each server&apos;s BMC (web console, or{' '}
+            <code>ipmitool chassis power off</code>).
+          </p>
+        </CosModal>
+      )}
       <PreflightReportModal
         isOpen={showReport}
         clusterId={clusterId}

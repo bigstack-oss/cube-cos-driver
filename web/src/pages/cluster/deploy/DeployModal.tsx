@@ -122,8 +122,11 @@ export const DeployModal = (props: DeployModalProps) => {
           isClosable={false}
           title="This powers real servers"
         >
-          Each node below will be set to one-time PXE boot and power-cycled over
-          IPMI, then re-imaged. Make sure these are the right machines.
+          Each node below will be set to boot from the network and
+          power-cycled over IPMI, then re-imaged. The network-boot setting is
+          persistent; the driver sets it back to disk after imaging, or when
+          the deploy is cancelled or the node fails. Make sure these are the
+          right machines.
         </CosInlineNotification>
 
         <label className="flex items-start gap-x-2 rounded-md border border-functional-border-divider px-3 py-2">

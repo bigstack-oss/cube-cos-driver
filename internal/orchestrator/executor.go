@@ -2,7 +2,10 @@ package orchestrator
 
 import (
 	"context"
+	"log"
+	"strings"
 	"sync"
+	"time"
 )
 
 // Executor performs the hardware side of a deploy. The real implementation
@@ -23,12 +26,24 @@ type FakeExecutor struct {
 	mu            sync.Mutex
 	observeCalls  map[string]int
 	bootDisk      map[string]bool // machine IDs SetBootDisk was issued for
+	bootCalls     []BootCall      // every boot-device call, in order
 	FailPreflight map[string]bool
 	StepsToDone   int // Observe calls before reaching done (default 3)
+	// BootDiskErr fails SetBootDisk for these machine IDs, after BootDiskDelay.
+	BootDiskErr   map[string]error
+	BootDiskDelay time.Duration
+	// LogCalls logs each boot-device call (--simulate).
+	LogCalls bool
+}
+
+// BootCall is one recorded boot-device call: Device is "pxe" or "disk".
+type BootCall struct {
+	MachineID string
+	Device    string
 }
 
 func NewFakeExecutor() *FakeExecutor {
-	return &FakeExecutor{observeCalls: map[string]int{}, bootDisk: map[string]bool{}, FailPreflight: map[string]bool{}, StepsToDone: 3}
+	return &FakeExecutor{observeCalls: map[string]int{}, bootDisk: map[string]bool{}, FailPreflight: map[string]bool{}, BootDiskErr: map[string]error{}, StepsToDone: 3}
 }
 
 // BootDiskNodes returns the machine IDs SetBootDisk was issued for.
@@ -49,10 +64,43 @@ func (f *FakeExecutor) Preflight(_ context.Context, n Node) error {
 	return nil
 }
 
-func (f *FakeExecutor) SetBootPXE(_ context.Context, _ Node) error { return nil }
-func (f *FakeExecutor) SetBootDisk(_ context.Context, n Node) error {
+// BootCalls returns every boot-device call so far, in order.
+func (f *FakeExecutor) BootCalls() []BootCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return append([]BootCall(nil), f.bootCalls...)
+}
+
+// logSafe strips line breaks so a stored value cannot forge a log line.
+func logSafe(s string) string {
+	s = strings.ReplaceAll(s, "\n", "")
+	return strings.ReplaceAll(s, "\r", "")
+}
+
+func (f *FakeExecutor) recordBoot(n Node, dev string) {
+	f.mu.Lock()
+	f.bootCalls = append(f.bootCalls, BootCall{MachineID: n.MachineID, Device: dev})
+	f.mu.Unlock()
+	if f.LogCalls {
+		log.Printf("fake executor: set boot device %s for %s (%s)", dev, logSafe(n.Hostname), logSafe(n.MachineID))
+	}
+}
+
+func (f *FakeExecutor) SetBootPXE(_ context.Context, n Node) error {
+	f.recordBoot(n, "pxe")
+	return nil
+}
+
+func (f *FakeExecutor) SetBootDisk(_ context.Context, n Node) error {
+	f.recordBoot(n, "disk")
+	if f.BootDiskDelay > 0 {
+		time.Sleep(f.BootDiskDelay)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.BootDiskErr[n.MachineID]; err != nil {
+		return err
+	}
 	f.bootDisk[n.MachineID] = true
 	return nil
 }

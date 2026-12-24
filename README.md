@@ -139,10 +139,23 @@ stored under `--data-dir`.
 ### Deploy orchestration
 
 When every node in a cluster has a server assigned, **Deploy to cluster** drives
-each node's BMC over IPMI (power-cycle into one-time PXE boot), tracks imaging,
+each node's BMC over IPMI (sets network boot, then power-cycles), tracks imaging,
 then the `phone-home-agent` on the freshly-imaged node checks in, syncs its
 clock, runs a network preflight, and applies its appointed snapshot — reporting
 progress live. Deploy is plan-first and confirm-gated (it powers real servers).
+
+The network-boot setting is a persistent EFI boot flag, not a one-time one
+(some BMC firmware ignores the one-time form). The driver sets the boot device
+back to disk when a node finishes imaging, when the deploy is cancelled, and
+when a node fails before imaging finished. If that BMC call fails, the node's
+message in the deploy view says so, and the server keeps booting from the
+network until the boot device is set on the BMC:
+`ipmitool -I lanplus -H <bmc> -U <user> -P <password> chassis bootdev disk options=persistent,efiboot`.
+
+**Cancel** stops the deploy and resets the boot device as above. It does not
+power the servers off: they stay on in whatever state they reached, and a server
+that was being imaged may not boot. Power them off from the BMC if needed:
+`ipmitool -I lanplus -H <bmc> -U <user> -P <password> chassis power off`.
 
 Two binaries are built (`make all`): `bin/cube-cos-driver` (server) and
 `bin/phone-home-agent` (ships in the CubeCOS image). For demos without

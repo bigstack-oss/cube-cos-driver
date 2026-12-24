@@ -293,6 +293,17 @@ func isPreRestore(s State) bool {
 	return false
 }
 
+// bootArmed reports whether a node in state s has the install boot's
+// persistent network-boot flag set and not yet confirmed back on disk.
+func bootArmed(s State) bool {
+	switch s {
+	case StateSetBootPXE, StatePowerCycle, StateNetbooting, StateImaging, StateImaged,
+		StatePreflighting, StatePreflightOK, StateRestoring, StateRebooting:
+		return true
+	}
+	return false
+}
+
 type Deploy struct {
 	ClusterID string `json:"clusterId"`
 	StartedAt string `json:"startedAt"`

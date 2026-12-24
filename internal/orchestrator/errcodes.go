@@ -10,7 +10,7 @@ const (
 	// BMC / power (orchestrator-driven).
 	ErrBMCUnreachable ErrCode = "BMC_UNREACHABLE" // IPMI LAN not answering
 	ErrBMCAuth        ErrCode = "BMC_AUTH"        // bad credentials
-	ErrBMCBootdev     ErrCode = "BMC_BOOTDEV"     // set one-time PXE failed
+	ErrBMCBootdev     ErrCode = "BMC_BOOTDEV"     // setting network boot failed
 	ErrBMCPower       ErrCode = "BMC_POWER"       // power on/cycle failed
 
 	// PXE / netboot.
