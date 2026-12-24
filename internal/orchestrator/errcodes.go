@@ -30,6 +30,8 @@ const (
 	ErrApplyTimeout  ErrCode = "APPLY_TIMEOUT"  // FTS never completed
 
 	ErrCancelled ErrCode = "CANCELLED" // deploy cancelled by the operator
+	// The driver restarted while the deploy was running; it is not resumed.
+	ErrInterrupted ErrCode = "DRIVER_RESTARTED"
 
 	ErrInternal ErrCode = "INTERNAL"
 )

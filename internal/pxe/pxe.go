@@ -221,6 +221,7 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 		os.Remove(tmp)
 		return err
 	}
+	_ = f.Sync()
 	if err := f.Close(); err != nil {
 		os.Remove(tmp)
 		return err

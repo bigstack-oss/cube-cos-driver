@@ -62,6 +62,9 @@ type Manager struct {
 	// pxe flips the PXE default to an operator-picked image for a deploy/inspect
 	// and restores it after the nodes boot. nil = image selection disabled.
 	pxe PXEFlipper
+	// flips holds each deploy's un-restored PXE flip by cluster id, so a new
+	// start of the same cluster can release it before flipping again.
+	flips map[string]*flipHold
 
 	// wg tracks a deploy's background goroutines (per-node drivers + SEL poll) so
 	// StopAll can wait for them to exit — otherwise they can still write the
@@ -118,7 +121,48 @@ func NewManager(store *Store, exec Executor, cfg Config) *Manager {
 		setReady:     map[string]SetReadyInput{},
 		inspects:     map[string]*InspectStatus{},
 		inspectNodes: map[string]Node{},
+		flips:        map[string]*flipHold{},
 	}
+}
+
+// interruptedMsg is the per-node reason set by RecoverInterrupted.
+const interruptedMsg = "interrupted by a driver restart — the deploy was not resumed; start it again"
+
+// RecoverInterrupted fails every node that was still in progress when the last
+// process stopped: nothing drives those deploys any more. Call it once at
+// start-up, before serving. Returns the affected cluster ids.
+func (m *Manager) RecoverInterrupted() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ids, err := m.store.List()
+	if err != nil {
+		log.Printf("orchestrator: list deploy records: %v", err)
+		return nil
+	}
+	var hit []string
+	for _, id := range ids {
+		d, err := m.store.Load(id)
+		if err != nil || d.Nodes == nil {
+			continue
+		}
+		changed := false
+		for _, nd := range d.Nodes {
+			if nd == nil || nd.State == StateDone || nd.State == StateError {
+				continue
+			}
+			nd.State = StateError
+			nd.ErrCode = ErrInterrupted
+			nd.Message = interruptedMsg
+			nd.UpdatedAt = nowUTC()
+			changed = true
+		}
+		if changed {
+			m.persistLocked(d)
+			hit = append(hit, id)
+		}
+	}
+	slices.Sort(hit)
+	return hit
 }
 
 // inspectCheckinTimeout bounds how long an inspect may sit "booting" with no
@@ -172,7 +216,7 @@ func (m *Manager) StartInspect(nodes []Node, labels map[string]string, image str
 	if url := m.driverURL(); url != "" {
 		inspectArm = "driver_server=" + url
 	}
-	if err := m.flipForBoot(context.Background(), image, inspectArm, func() bool { return m.inspectsBooted(ids) }); err != nil {
+	if err := m.flipForBoot(context.Background(), "", image, inspectArm, func() bool { return m.inspectsBooted(ids) }); err != nil {
 		// Refused (e.g. PXE default busy): nothing booted, so put back the
 		// previous state instead of erroring an inspect that may still be live.
 		m.mu.Lock()
@@ -469,16 +513,32 @@ func (m *Manager) SetPXEFlipper(p PXEFlipper) { m.pxe = p }
 // stage timeout elapses. Returns an error only if the flip itself fails (e.g.
 // the advisory lock is held) — the caller aborts the run so nodes don't boot a
 // stale default. A no-op (nil pxe / empty image) returns nil.
-func (m *Manager) flipForBoot(ctx context.Context, image, armArgs string, booted func() bool) error {
+func (m *Manager) flipForBoot(ctx context.Context, clusterID, image, armArgs string, booted func() bool) error {
 	if m.pxe == nil {
 		return nil
 	}
-	restore, err := m.pxe.Flip(image, armArgs)
+	// A new start of the same cluster first gives back its own earlier flip.
+	m.releaseFlip(clusterID)
+	undo, err := m.pxe.Flip(image, armArgs)
 	if err != nil {
 		return err
 	}
-	if restore == nil {
+	if undo == nil {
 		return nil
+	}
+	hold := &flipHold{undo: undo}
+	if clusterID != "" {
+		m.mu.Lock()
+		m.flips[clusterID] = hold
+		m.mu.Unlock()
+	}
+	restore := func() {
+		hold.restore()
+		m.mu.Lock()
+		if m.flips[clusterID] == hold {
+			delete(m.flips, clusterID)
+		}
+		m.mu.Unlock()
 	}
 	go func() {
 		deadline := time.Now().Add(m.cfg.StageTimeout + time.Minute)
@@ -499,6 +559,27 @@ func (m *Manager) flipForBoot(ctx context.Context, image, armArgs string, booted
 		}
 	}()
 	return nil
+}
+
+// flipHold is one un-restored PXE flip; restore runs the undo once and makes
+// every caller wait until it has finished.
+type flipHold struct {
+	once sync.Once
+	undo func()
+}
+
+func (h *flipHold) restore() { h.once.Do(h.undo) }
+
+// releaseFlip restores the flip a cluster's earlier deploy still holds, if any,
+// and returns only once grub.cfg and the lock are back.
+func (m *Manager) releaseFlip(clusterID string) {
+	m.mu.Lock()
+	hold := m.flips[clusterID]
+	delete(m.flips, clusterID)
+	m.mu.Unlock()
+	if hold != nil {
+		hold.restore()
+	}
 }
 
 // deployNodesBooted reports whether every node in a deploy has loaded the PXE
@@ -963,7 +1044,7 @@ func (m *Manager) Start(clusterID string, nodes []Node, master string, verifyTar
 	if url := m.driverURL(); url != "" {
 		deployArm += " driver_server=" + url
 	}
-	if err := m.flipForBoot(ctx, image, deployArm, func() bool { return m.deployNodesBooted(clusterID) }); err != nil {
+	if err := m.flipForBoot(ctx, clusterID, image, deployArm, func() bool { return m.deployNodesBooted(clusterID) }); err != nil {
 		cancel()
 		// Clean up only if this deploy is still the registered one — a concurrent
 		// Start for the same cluster may have taken over (and won the lock) in the

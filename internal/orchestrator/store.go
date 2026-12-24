@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 var ErrNotFound = errors.New("deploy not found")
@@ -89,4 +90,21 @@ func (s *Store) Load(clusterID string) (*Deploy, error) {
 		return nil, err
 	}
 	return &d, nil
+}
+
+// List returns the cluster ids that have a deploy record.
+func (s *Store) List() ([]string, error) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".setready.json") {
+			continue
+		}
+		ids = append(ids, strings.TrimSuffix(name, ".json"))
+	}
+	return ids, nil
 }

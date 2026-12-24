@@ -115,9 +115,23 @@ func newHandler(cfg Config) (http.Handler, *orchestrator.Manager, error) {
 		if err := pxe.Check(cfg.PXERoot); err != nil {
 			log.Printf("pxe: %v; deploys are refused until then", err)
 		}
-		mgr.SetPXEFlipper(pxe.NewFlipper(cfg.PXERoot))
+		flipper := pxe.NewFlipper(cfg.PXERoot)
+		// The id outlives the process, so the next start knows its own flip.
+		if flipper.Owner, err = pxe.OwnerID(filepath.Join(cfg.DataDir, ".driver-id")); err != nil {
+			log.Printf("pxe: no driver id, a flip left by a restart is not undone at start: %v", err)
+		}
+		if msg, err := flipper.Recover(); err != nil {
+			log.Printf("pxe: %v", err)
+		} else if msg != "" {
+			log.Printf("pxe: %s", msg)
+		}
+		mgr.SetPXEFlipper(flipper)
 	} else if realHW {
 		log.Printf("pxe: PXE_ROOT is not set; deploys are refused until the driver runs with it")
+	}
+	// Deploys do not survive a restart: fail the ones that were running.
+	for _, id := range mgr.RecoverInterrupted() {
+		log.Printf("deploy %s: interrupted by a driver restart, marked failed", id)
 	}
 
 	mux := http.NewServeMux()
