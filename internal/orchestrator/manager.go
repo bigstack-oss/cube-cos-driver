@@ -823,6 +823,7 @@ func (m *Manager) Applied(clusterID, hostname string) {
 	m.set(clusterID, hostname, func(nd *NodeDeploy) { nd.State = StateDone })
 	defer m.maybeAutoSetReady(clusterID) // auto mode: trigger set_ready once all done
 	m.releasePeersOnMasterDone(clusterID, hostname)
+	m.maybeVerifyCluster(clusterID)
 }
 
 // releasePeersOnMasterDone writes the apply "go" to every non-master once the

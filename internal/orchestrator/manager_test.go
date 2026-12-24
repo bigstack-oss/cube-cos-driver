@@ -227,6 +227,38 @@ func TestClusterVerifyGatedOnAllDone(t *testing.T) {
 	}
 }
 
+// The in-band applied report must start the cluster check too (#174).
+func TestClusterVerifyRunsAfterApplied(t *testing.T) {
+	m := newTestManager(t, NewFakeExecutor())
+	fv := &fakeVerifier{result: []PreflightResult{{Target: "reach 10.254.0.100", OK: true}}}
+	m.SetVerifier(fv)
+	m.Start("cl1", []Node{
+		{Hostname: "cube-1", MachineID: "m1"},
+		{Hostname: "cube-2", MachineID: "m2"},
+	}, "cube-1", []string{"10.254.0.100"}, false, "", false, false)
+	waitFor(t, m, "cl1", "cube-1", StateImaged)
+	waitFor(t, m, "cl1", "cube-2", StateImaged)
+
+	m.Applied("cl1", "cube-1")
+	time.Sleep(20 * time.Millisecond)
+	if d, _ := m.Status("cl1"); d.ClusterReady {
+		t.Fatal("clusterReady set before all nodes were done")
+	}
+
+	m.Applied("cl1", "cube-2")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if d, _ := m.Status("cl1"); d.ClusterReady {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	d, _ := m.Status("cl1")
+	if !d.ClusterReady || len(d.Verify) != 1 {
+		t.Fatalf("cluster not verified after applied reports: %+v", d)
+	}
+}
+
 func TestPreflightFailureIsolatesNode(t *testing.T) {
 	exec := NewFakeExecutor()
 	exec.FailPreflight["bad"] = true
