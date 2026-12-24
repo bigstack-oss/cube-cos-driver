@@ -34,6 +34,97 @@ make test       # go vet + go tests
 bash scripts/smoke.sh   # full end-to-end check
 ```
 
+## Run with Docker
+
+Two deployment methods are supported:
+
+- **A. Docker container beside an existing PXE server** (this section). The
+  image holds only the driver and the `phone-home-agent`. DHCP, TFTP and the
+  HTTP server for the CubeCOS image stay on your PXE server.
+- **B. CubeCOS pxeserver image.** One appliance serves DHCP, PXE and HTTP and
+  runs the driver as `cube-cos-driver.service` on port 3001 — see
+  [pxeserver mode](#pxeserver-mode).
+
+There is no all-in-one Docker image with DHCP, PXE and HTTP inside.
+
+### Prerequisites
+
+- A Linux host with Docker that reaches every server's BMC (IPMI, Redfish) and
+  that the booting servers reach on the install network (IPv4).
+- A PXE server on that network serving DHCP, TFTP and a CubeCOS PXE tree. The
+  directory holding its `grub.cfg` must be mounted read-write on the Docker
+  host (local path or NFS).
+- BMC address, user and password of every server, with IPMI over LAN enabled.
+
+### Get the image
+
+`<tag>` is a release tag such as `v2.0.0-rc2`; `<version>` is the same without
+the leading `v`.
+
+Online:
+
+```bash
+docker pull ghcr.io/bigstack-oss/cube-cos-driver:<version>
+```
+
+Offline — download both files from the
+[release page](https://github.com/bigstack-oss/cube-cos-driver/releases) on a
+connected machine, copy them to the Docker host, then:
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing   # cube-cos-driver-<tag>.image.tar.gz: OK
+docker load < cube-cos-driver-<tag>.image.tar.gz
+```
+
+The loaded image is named `cube-cos-driver:<tag>`. Nothing else is fetched at
+install or run time.
+
+### Start the driver
+
+```bash
+docker run -d --name cube-cos-driver --restart unless-stopped \
+  -e ADVERTISE=<host-ip>:3001 \
+  -e PXE_ROOT=/pxe \
+  -p 3001:3001 \
+  -v /var/lib/cube-cos-driver:/var/lib/cube-cos-driver \
+  -v <pxe-grub-dir>:/pxe \
+  cube-cos-driver:<tag>      # or ghcr.io/bigstack-oss/cube-cos-driver:<version>
+```
+
+| Setting | Purpose |
+|---|---|
+| `-p <port>:3001` | The driver listens on 3001 in the container; publish it on any free host port. |
+| `ADVERTISE` | `<host-ip>:<port>` the booting servers use to reach the driver — the host's IPv4 address on the install network and the published port. No hostnames. |
+| `PXE_ROOT` + `-v <pxe-grub-dir>:/pxe` | Directory holding the PXE server's `grub.cfg`. The driver lists its entries as boot images and, during a deploy, points the default at the picked one, then restores it. Unset = no image picker. |
+| `-v …:/var/lib/cube-cos-driver` | Data: clusters, snapshots, hardware pool and the key that encrypts BMC passwords. Keep it across upgrades. |
+| `ENTERPRISE_DIR` (optional) | Folder with the enterprise module install files; default `<data-dir>/enterprise`. Mount it into the container if it lives elsewhere. |
+| `SNAPSHOT_SECRET_KEY` (optional) | Supplies the BMC-password key instead of the auto-generated `<data-dir>/.secret-key`. |
+
+### Check it is up
+
+```bash
+curl -s http://<host-ip>:3001/api/v1/version      # {"version":"<tag>"}
+curl -s http://<host-ip>:3001/api/v1/pxe/images   # {"images":[…]}; empty = check PXE_ROOT
+```
+
+Then open `http://<host-ip>:3001/`.
+
+### Upgrade or remove
+
+```bash
+docker rm -f cube-cos-driver    # data stays in /var/lib/cube-cos-driver
+```
+
+To upgrade, get the new image and repeat the `docker run` with the same
+volumes. To remove completely, also delete the data directory and the image
+(`docker rmi`).
+
+### Limits
+
+- **No sign-in.** Anyone who reaches the port can power-cycle and re-image
+  servers. Run the driver only on an isolated management network.
+- A deploy erases the target servers.
+
 ## Run
 
 ### Team service
@@ -89,7 +180,13 @@ snapshot pull url <hostname>     # expands to http://192.168.1.150/<hostname>.sn
 snapshot apply
 ```
 
-Flags can also be set via `PORT`, `DATA_DIR`, `EXPORT_DIR` env vars.
+This is how the CubeCOS pxeserver image (deployment method B) runs the driver,
+as `cube-cos-driver.service` with `--pxe-root /var/ftpboot` added: boot the
+appliance and open `http://<pxeserver-ip>:3001/`.
+
+Every flag also has an env var: `PORT`, `DATA_DIR`, `EXPORT_DIR`,
+`SECRET_KEY_FILE`, `SIMULATE`, `ADVERTISE`, `PXE_ROOT`, `ENTERPRISE_DIR`,
+`AGENT_BINARY`.
 
 ## Development
 
