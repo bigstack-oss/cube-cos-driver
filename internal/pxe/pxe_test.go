@@ -1,6 +1,7 @@
 package pxe
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -185,5 +186,39 @@ func TestFlipperForcesTimeoutOverAmbientWaitForever(t *testing.T) {
 	restore()
 	if to, _ := CurrentTimeout(root); to != "-1" {
 		t.Fatalf("ambient timeout not restored: %q", to)
+	}
+}
+
+func TestCheckReportsMissingGrubCfg(t *testing.T) {
+	if err := Check(writeGrub(t)); err != nil {
+		t.Fatalf("usable root: %v", err)
+	}
+	d := t.TempDir()
+	err := Check(d)
+	if !errors.Is(err, ErrUnusable) {
+		t.Fatalf("empty root: got %v, want ErrUnusable", err)
+	}
+	if !strings.Contains(err.Error(), "PXE_ROOT") || !strings.Contains(err.Error(), d) || strings.Contains(err.Error(), "no such file") {
+		t.Fatalf("message not operator-readable: %v", err)
+	}
+	// Flip refuses with the same error, before taking the lock.
+	if _, err := (&Flipper{Root: d, Holder: "t:1"}).Flip("", "autoinstall"); !errors.Is(err, ErrUnusable) {
+		t.Fatalf("flip on empty root: got %v, want ErrUnusable", err)
+	}
+}
+
+func TestLockHeldIsErrBusy(t *testing.T) {
+	d := writeGrub(t)
+	rel, err := AcquireLock(d, "A:1", time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rel()
+	_, err = (&Flipper{Root: d, Holder: "B:2"}).Flip("", "autoinstall")
+	if !errors.Is(err, ErrBusy) {
+		t.Fatalf("flip while held: got %v, want ErrBusy", err)
+	}
+	if !strings.Contains(err.Error(), "PXE default is busy (held by A:1") {
+		t.Fatalf("busy message changed: %v", err)
 	}
 }

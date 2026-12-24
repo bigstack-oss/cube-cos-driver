@@ -3,6 +3,7 @@ package api
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -111,7 +112,12 @@ func newHandler(cfg Config) (http.Handler, *orchestrator.Manager, error) {
 		mgr.SetAdvertise(ip, port)
 	}
 	if cfg.PXERoot != "" {
+		if err := pxe.Check(cfg.PXERoot); err != nil {
+			log.Printf("pxe: %v; deploys are refused until then", err)
+		}
 		mgr.SetPXEFlipper(pxe.NewFlipper(cfg.PXERoot))
+	} else if realHW {
+		log.Printf("pxe: PXE_ROOT is not set; deploys are refused until the driver runs with it")
 	}
 
 	mux := http.NewServeMux()
@@ -144,7 +150,7 @@ func newHandler(cfg Config) (http.Handler, *orchestrator.Manager, error) {
 			agentBin = "" // not bundled: hot-update disabled, installer uses baked-in agent
 		}
 	}
-	dh := &deployHandlers{clusters: clusterStore, machines: machineStore, mgr: mgr, pxeRoot: cfg.PXERoot, agentBin: agentBin}
+	dh := &deployHandlers{clusters: clusterStore, machines: machineStore, mgr: mgr, pxeRoot: cfg.PXERoot, realHW: realHW, agentBin: agentBin}
 	dh.register(mux)
 
 	entStore, err := enterprise.NewStore(filepath.Join(cfg.DataDir, "installs"))

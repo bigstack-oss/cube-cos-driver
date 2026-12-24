@@ -23,8 +23,22 @@ const depClusterID = "aabbccddee01"
 // fetched machines (with MACs), backed by the same on-disk stores.
 func deployFixture(t *testing.T, exec orchestrator.Executor) (*httptest.Server, *orchestrator.FakeExecutor) {
 	t.Helper()
-	dir := t.TempDir()
-	keyFile := filepath.Join(dir, ".key")
+	dir, keyFile := deployData(t)
+	fake, _ := exec.(*orchestrator.FakeExecutor)
+	srv := newTestServerCfg(t, Config{
+		DataDir:        dir,
+		SecretKeyFile:  keyFile,
+		DeployExecutor: exec,
+		DeployConfig:   orchestrator.Config{PollInterval: time.Millisecond, StageTimeout: 2 * time.Second},
+	})
+	return srv, fake
+}
+
+// deployData seeds a data dir with the ha3 cluster and its assigned machines.
+func deployData(t *testing.T) (dir, keyFile string) {
+	t.Helper()
+	dir = t.TempDir()
+	keyFile = filepath.Join(dir, ".key")
 
 	box, err := secret.Load("", keyFile)
 	if err != nil {
@@ -62,15 +76,7 @@ func deployFixture(t *testing.T, exec orchestrator.Executor) (*httptest.Server, 
 			t.Fatal(err)
 		}
 	}
-
-	fake, _ := exec.(*orchestrator.FakeExecutor)
-	srv := newTestServerCfg(t, Config{
-		DataDir:        dir,
-		SecretKeyFile:  keyFile,
-		DeployExecutor: exec,
-		DeployConfig:   orchestrator.Config{PollInterval: time.Millisecond, StageTimeout: 2 * time.Second},
-	})
-	return srv, fake
+	return dir, keyFile
 }
 
 func TestDeployPlanAndRun(t *testing.T) {

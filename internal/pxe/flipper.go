@@ -29,6 +29,9 @@ func NewFlipper(root string) *Flipper {
 // puts the previous default back, and releases the lock. So the shared grub
 // entry is armed only while THIS driver's deploy is booting.
 func (f *Flipper) Flip(image, armArgs string) (func(), error) {
+	if err := Check(f.Root); err != nil {
+		return nil, err
+	}
 	prevDefault, err := CurrentDefault(f.Root)
 	if err != nil {
 		return nil, err

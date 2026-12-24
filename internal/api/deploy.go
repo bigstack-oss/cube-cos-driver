@@ -26,6 +26,7 @@ type deployHandlers struct {
 	machines *inventory.Store
 	mgr      *orchestrator.Manager
 	pxeRoot  string // grub.cfg dir for the image picker; "" = selection disabled
+	realHW   bool   // drives real BMCs (not --simulate)
 	agentBin string // path to the packed phone-home-agent served for hot-update; "" = disabled
 }
 
@@ -328,7 +329,22 @@ func (h *deployHandlers) start(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Refuse before Start touches a BMC: nothing would arm the boot entry.
+	if h.pxeRoot == "" {
+		if h.realHW {
+			writeError(w, http.StatusConflict, "deploy refused: PXE_ROOT is not set — start the driver with PXE_ROOT (--pxe-root) set to the folder that holds the PXE server's grub.cfg")
+			return
+		}
+	} else if err := pxe.Check(h.pxeRoot); err != nil {
+		writeError(w, http.StatusConflict, "deploy refused: %v", err)
+		return
+	}
+
 	dep, err := h.mgr.Start(id, nodes, master, h.verifyTargets(id), body.Manual, body.Image, body.OptOutRepair, body.SimulateAirgap)
+	if errors.Is(err, pxe.ErrBusy) || errors.Is(err, pxe.ErrUnusable) {
+		writeError(w, http.StatusConflict, "%v", err)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "%v", err)
 		return

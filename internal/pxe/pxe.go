@@ -7,6 +7,7 @@ package pxe
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,6 +26,20 @@ var (
 	reMenu    = regexp.MustCompile(`(?m)^\s*menuentry\s+'([^']+)'`)
 	reDefault = regexp.MustCompile(`(?m)^\s*set\s+default=(?:'([^']*)'|"([^"]*)"|(\S+))`)
 )
+
+// ErrUnusable: the PXE root has no readable grub.cfg.
+var ErrUnusable = errors.New("PXE_ROOT has no readable grub.cfg")
+
+// ErrBusy: another deploy or inspect holds the default-entry lock.
+var ErrBusy = errors.New("PXE default is busy")
+
+// Check reports whether root holds a readable grub.cfg.
+func Check(root string) error {
+	if _, err := os.ReadFile(grubPath(root)); err != nil {
+		return fmt.Errorf("%w in %s — set it to the folder that holds the PXE server's grub.cfg", ErrUnusable, root)
+	}
+	return nil
+}
 
 // grubPath is the grub.cfg inside the PXE root.
 func grubPath(root string) string { return filepath.Join(root, "grub.cfg") }
@@ -257,7 +272,7 @@ func AcquireLock(root, holder string, now func() time.Time) (release func(), err
 				existing = scanFirstLine(ef)
 				ef.Close()
 			}
-			return nil, fmt.Errorf("PXE default is busy (held by %s) — another deploy is booting", existing)
+			return nil, fmt.Errorf("%w (held by %s) — another deploy is booting", ErrBusy, existing)
 		}
 	}
 	fmt.Fprintf(f, "%s\t%s\n", holder, now().UTC().Format(time.RFC3339))

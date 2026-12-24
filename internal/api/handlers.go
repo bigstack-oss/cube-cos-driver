@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 
+	"github.com/bigstack-oss/cube-cos-driver/internal/generator"
 	"github.com/bigstack-oss/cube-cos-driver/internal/inventory"
 	"github.com/bigstack-oss/cube-cos-driver/internal/model"
 	"github.com/bigstack-oss/cube-cos-driver/internal/orchestrator"
@@ -102,6 +103,13 @@ func (h *handlers) save(w http.ResponseWriter, r *http.Request) {
 	if err := d.Validate(); err != nil {
 		writeError(w, http.StatusBadRequest, "%v", err)
 		return
+	}
+	// An address without a usable netmask is the operator's to fix: 400, not 500.
+	for _, n := range d.NodeData {
+		if err := generator.ValidateNodeNetwork(n); err != nil {
+			writeError(w, http.StatusBadRequest, "node %s: %v", n.Hostname, err)
+			return
+		}
 	}
 	if err := h.store.Save(d); err != nil {
 		writeError(w, http.StatusInternalServerError, "save failed: %v", err)

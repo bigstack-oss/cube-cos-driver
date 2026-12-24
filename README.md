@@ -95,7 +95,7 @@ docker run -d --name cube-cos-driver --restart unless-stopped \
 |---|---|
 | `-p <port>:3001` | The driver listens on 3001 in the container; publish it on any free host port. |
 | `ADVERTISE` | `<host-ip>:<port>` the booting servers use to reach the driver — the host's IPv4 address on the install network and the published port. No hostnames. |
-| `PXE_ROOT` + `-v <pxe-grub-dir>:/pxe` | Directory holding the PXE server's `grub.cfg`. The driver lists its entries as boot images and, during a deploy, points the default at the picked one, then restores it. Unset = no image picker. |
+| `PXE_ROOT` + `-v <pxe-grub-dir>:/pxe` | Directory holding the PXE server's `grub.cfg`. The driver lists its entries as boot images and, during a deploy, points the default at the picked one, then restores it. Required to deploy to real servers: with it unset there is no image picker and a deploy is refused (HTTP 409 naming `PXE_ROOT`); only `--simulate` runs without it. A folder with no readable `grub.cfg` is reported in the start-up log and a deploy is refused the same way. |
 | `-v …:/var/lib/cube-cos-driver` | Data: clusters, snapshots, hardware pool and the key that encrypts BMC passwords. Keep it across upgrades. |
 | `ENTERPRISE_DIR` (optional) | Folder with the enterprise module install files; default `<data-dir>/enterprise`. Mount it into the container if it lives elsewhere. |
 | `SNAPSHOT_SECRET_KEY` (optional) | Supplies the BMC-password key instead of the auto-generated `<data-dir>/.secret-key`. |
