@@ -5,6 +5,7 @@ package inventory
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -163,11 +164,38 @@ func diskKey(name string) string {
 	return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(name)), "/dev/")
 }
 
+// osDeviceRe matches a kernel block-device name given without /dev/.
+var osDeviceRe = regexp.MustCompile(`^((sd|vd|xvd|hd)[a-z]+|nvme\d+n\d+|mmcblk\d+|md\d+|dm-\d+)$`)
+
+// IsOSDeviceName reports whether name is a disk as the installer sees it
+// (/dev/sda, nvme0n1), not as a BMC names it ("Physical Disk 0:1:3").
+func IsOSDeviceName(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if strings.HasPrefix(n, "/dev/") {
+		return len(n) > len("/dev/")
+	}
+	return osDeviceRe.MatchString(n)
+}
+
+// hasOSDeviceNames reports whether the disk list names disks by device, as an
+// Inspect boot does. The names decide, not Source: a later Fetch changes
+// Source and can keep or replace the list.
+func (inv *Inventory) hasOSDeviceNames() bool {
+	for _, d := range inv.Disks {
+		if IsOSDeviceName(d.Name) {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckOSDisk reports why osDisk cannot be this machine's install disk: the
-// machine has no inventory, the name is empty or not one of the inventory's
-// disks, or the disk is smaller than MinOSDiskBytes. A disk of unknown size
-// passes. The name matches with or without /dev/; a disk the inventory lists
-// without a name matches by its model.
+// machine has no inventory or the name is empty; or, when the inventory names
+// its disks by device, the name is not one of them or the disk is smaller
+// than MinOSDiskBytes. An inventory that lists disks by BMC names only, or no
+// disks, cannot be matched to a device path: any name passes. A disk of
+// unknown size passes. The name matches with or without /dev/; a disk the
+// inventory lists without a name matches by its model.
 func (m Machine) CheckOSDisk(osDisk string) error {
 	if m.Inventory == nil {
 		return fmt.Errorf("server %s has %w — fetch its hardware first", m.Label, ErrNoInventory)
@@ -175,6 +203,9 @@ func (m Machine) CheckOSDisk(osDisk string) error {
 	want := diskKey(osDisk)
 	if want == "" {
 		return fmt.Errorf("no install disk is set for server %s", m.Label)
+	}
+	if !m.Inventory.hasOSDeviceNames() {
+		return nil
 	}
 	for _, d := range m.Inventory.Disks {
 		name := d.Name
@@ -189,9 +220,6 @@ func (m Machine) CheckOSDisk(osDisk string) error {
 				osDisk, m.Label, float64(d.SizeBytes)/(1<<30), MinOSDiskBytes>>30)
 		}
 		return nil
-	}
-	if len(m.Inventory.Disks) == 0 {
-		return fmt.Errorf("install disk %q cannot be checked: the inventory of server %s lists no disks — run Inspect on it", osDisk, m.Label)
 	}
 	return fmt.Errorf("install disk %q is not in the inventory of server %s", osDisk, m.Label)
 }

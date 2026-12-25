@@ -91,6 +91,8 @@ export type Install = {
   Current: number
   State: InstallState
   Portal: string
+  // Checks the run skipped (no signature, no .md5, no matching manifest).
+  Warnings?: string[] | null
 }
 
 export type Artifacts = { AppFW: string[]; CMP: string[]; Advisor: string[] }

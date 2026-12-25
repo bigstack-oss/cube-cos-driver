@@ -405,6 +405,9 @@ func (m *machineHandlers) importFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ids, errs := m.store.ImportAll(res)
+	if errs == nil {
+		errs = []inventory.RowError{} // JSON [] rather than null
+	}
 	m.fetchImported(ids)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"created":  len(ids),

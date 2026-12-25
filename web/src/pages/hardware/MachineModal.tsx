@@ -5,6 +5,7 @@ import {
 } from '@cube-frontend/ui-library'
 import { useEffect, useState } from 'react'
 import { Machine, MachineInput } from '../../model/machine'
+import { nowrap } from '../../utils/text'
 
 export type MachineModalProps = {
   isOpen: boolean
@@ -20,6 +21,8 @@ export type MachineModalProps = {
 export const MachineModal = (props: MachineModalProps) => {
   const { isOpen, machine, onCancel, onSave, saving, error } = props
   const isEdit = !!machine
+  // The stored password is lost: a blank field would keep nothing usable.
+  const reenter = !!machine?.passwordUnreadable
 
   const [label, setLabel] = useState('')
   const [address, setAddress] = useState('')
@@ -77,6 +80,16 @@ export const MachineModal = (props: MachineModalProps) => {
             {error}
           </CosInlineNotification>
         )}
+        {reenter && !saving && (
+          <CosInlineNotification
+            type="warning"
+            isClosable={false}
+            title={nowrap('Enter the BMC password again')}
+          >
+            The stored password cannot be read with the driver&apos;s current
+            key.
+          </CosInlineNotification>
+        )}
         <CosInput
           label="Label"
           value={label}
@@ -99,7 +112,7 @@ export const MachineModal = (props: MachineModalProps) => {
           label="BMC password"
           type="password"
           value={password}
-          placeholder={isEdit ? 'unchanged' : ''}
+          placeholder={reenter ? 'Enter the password again' : isEdit ? 'unchanged' : ''}
           onChange={(e) => setPassword(e.target.value)}
         />
       </div>

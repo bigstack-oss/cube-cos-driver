@@ -15,12 +15,16 @@ export type WizardModalProps = {
   title: string
   steps: WizardStep[]
   finishText?: string
+  // Shown above the step content, for example a refusal of Finish.
+  notice?: ReactNode
+  // Finish is running: the action button is disabled.
+  busy?: boolean
   onCancel: () => void
   onFinish: () => void
 }
 
 export const WizardModal = (props: WizardModalProps) => {
-  const { isOpen, title, steps, finishText = 'Save', onCancel, onFinish } = props
+  const { isOpen, title, steps, finishText = 'Save', notice, busy, onCancel, onFinish } = props
   const [stepIndex, setStepIndex] = useState(0)
 
   useEffect(() => {
@@ -37,7 +41,7 @@ export const WizardModal = (props: WizardModalProps) => {
       title={title}
       size="md"
       actionText={isLast ? finishText : 'Next'}
-      actionButtonProps={{ disabled: !step.canNext }}
+      actionButtonProps={{ disabled: !step.canNext || !!busy, loading: !!busy }}
       onActionClick={() => {
         if (!isLast) {
           setStepIndex(stepIndex + 1)
@@ -65,6 +69,7 @@ export const WizardModal = (props: WizardModalProps) => {
             />
           ))}
         </CosStepProcess>
+        {notice}
         <div className="flex-1">{step.content}</div>
       </div>
     </CosModal>

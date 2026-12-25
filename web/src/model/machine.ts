@@ -176,29 +176,78 @@ export const formatBytes = (bytes?: number): string => {
   return `${gib.toFixed(gib < 10 ? 1 : 0)} GiB`
 }
 
+// Smallest install disk the driver accepts; mirrors inventory.MinOSDiskBytes
+// (internal/inventory/model.go).
+export const MIN_OS_DISK_BYTES = 32 * 1024 ** 3
+
+// A disk as the installer sees it (/dev/sda, nvme0n1), not as a BMC names it
+// ("Physical Disk 0:1:3"); mirrors inventory.IsOSDeviceName.
+const OS_DEVICE = /^((sd|vd|xvd|hd)[a-z]+|nvme\d+n\d+|mmcblk\d+|md\d+|dm-\d+)$/
+export const isOsDeviceName = (name?: string): boolean => {
+  const n = (name ?? '').trim().toLowerCase()
+  return n.startsWith('/dev/') ? n.length > 5 : OS_DEVICE.test(n)
+}
+
+// Whether the disk list names disks by device, as an Inspect does. Only then
+// can the driver check the install disk; BMC names cannot be matched to it.
+export const hasOsDeviceNames = (inv?: HardwareInventory): boolean =>
+  (inv?.disks ?? []).some((d) => isOsDeviceName(d.name))
+
+// A disk of unknown size passes, as it does in the driver.
+export const isBelowOsDiskMin = (d: Disk): boolean =>
+  !!d.sizeBytes && d.sizeBytes < MIN_OS_DISK_BYTES
+
+export type HardwareStatus = {
+  ok: boolean
+  // Full sentence, used where there is no room for a tag (assign dialog).
+  text: string
+  // Short tag text and its CosStatus kind.
+  label: string
+  kind: 'ok' | 'neutral' | 'error' | 'pending'
+  // What the operator has to do; absent when there is nothing to do.
+  detail?: string
+}
+
 // hardwareStatus is the pool-page status of a machine: whether its hardware
 // has been read and its stored password is usable. ok=false carries the reason
 // the operator has to act on.
-export const hardwareStatus = (m: Machine): { ok: boolean; text: string } => {
+export const hardwareStatus = (m: Machine): HardwareStatus => {
   if (m.passwordUnreadable) {
     return {
       ok: false,
       text: 'BMC password unreadable — edit the server and enter it again',
+      label: 'Password unreadable',
+      kind: 'error',
+      detail: 'Edit the server and enter the BMC password again.',
     }
   }
   if (m.fetchState === 'fetching') {
-    return { ok: false, text: 'Reading hardware…' }
+    return {
+      ok: false,
+      text: 'Reading hardware…',
+      label: 'Reading hardware…',
+      kind: 'neutral',
+    }
   }
   if (m.fetchState === 'error') {
     return {
       ok: false,
       text: `Hardware fetch failed${m.fetchError ? `: ${m.fetchError}` : ''} — press Fetch to retry`,
+      label: 'Fetch failed',
+      kind: 'error',
+      detail: `${m.fetchError ? `${m.fetchError}. ` : ''}Press Fetch to retry.`,
     }
   }
   if (!m.inventory || m.fetchState !== 'ok') {
-    return { ok: false, text: 'Hardware not read yet — press Fetch' }
+    return {
+      ok: false,
+      text: 'Hardware not read yet — press Fetch',
+      label: 'Not read yet',
+      kind: 'pending',
+      detail: 'Press Fetch to read the hardware.',
+    }
   }
-  return { ok: true, text: 'Ready' }
+  return { ok: true, text: 'Ready', label: 'Ready', kind: 'ok' }
 }
 
 // unassignableReason says why a machine cannot be picked for a node; undefined

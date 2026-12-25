@@ -126,7 +126,15 @@ func listMachines(t *testing.T, srv *httptest.Server) []inventory.Machine {
 	return list
 }
 
-// An import reads each new server's hardware in the background.
+// A file with no bad rows answers "errors": [], never null: the page reads its length.
+func TestImportCleanFileHasEmptyErrorList(t *testing.T) {
+	srv := newTestServerCfg(t, Config{Discoverer: fakeDiscoverer{inv: inventory.Inventory{Serial: "SN"}}})
+	out := importCSV(t, srv)
+	if !strings.Contains(out, `"errors":[]`) {
+		t.Fatalf("import = %s, want \"errors\":[]", out)
+	}
+}
+
 func TestImportFetchesInventory(t *testing.T) {
 	srv := newTestServerCfg(t, Config{Discoverer: fakeDiscoverer{inv: inventory.Inventory{Serial: "SN", Disks: []inventory.Disk{{Name: "sda"}}}}})
 	if out := importCSV(t, srv); !strings.Contains(out, `"created":2`) || !strings.Contains(out, `"fetching":2`) {
@@ -209,6 +217,114 @@ func TestDeployStartRefusesBadInstallDisk(t *testing.T) {
 		t.Fatalf("subset deploy = %d %s", resp.StatusCode, bodyOf(t, resp))
 	}
 	resp.Body.Close()
+}
+
+// planProblems returns the plan's problem text per node.
+func planProblems(t *testing.T, url string) map[string]string {
+	t.Helper()
+	resp := do(t, "GET", url+"/api/v1/clusters/"+depClusterID+"/deploy/plan", nil)
+	defer resp.Body.Close()
+	var plan struct {
+		Nodes []struct {
+			Hostname string `json:"hostname"`
+			Problem  string `json:"problem"`
+		} `json:"nodes"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&plan); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, n := range plan.Nodes {
+		out[n.Hostname] = n.Problem
+	}
+	return out
+}
+
+// deployDataWithDisks is the deploy fixture with cube-2's disk list and
+// install disk replaced.
+func deployDataWithDisks(t *testing.T, disks []inventory.Disk, osDisk string) (dir, keyFile string) {
+	t.Helper()
+	dir, keyFile = deployData(t)
+	box, _ := secret.Load("", keyFile)
+	inv, _ := inventory.NewStore(filepath.Join(dir, "machines"), box)
+	machines, _ := inv.List()
+	for _, m := range machines {
+		if m.Label != "cube-2" {
+			continue
+		}
+		if err := inv.SetInventory(m.ID, inventory.Inventory{Source: "test", Disks: disks}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inv.Assign(m.ID, depClusterID, "cube-2", osDisk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir, keyFile
+}
+
+// The plan reports what the start refuses, in the same words, and the refusal
+// is logged once with cluster, node and reason.
+func TestPlanAndStartAgreeOnInstallDisk(t *testing.T) {
+	inspect := []inventory.Disk{{Name: "/dev/sda", SizeBytes: gib(447)}, {Name: "/dev/sdb", SizeBytes: gib(4)}}
+	for osDisk, want := range map[string]string{
+		"/dev/sdz": `install disk "/dev/sdz" is not in the inventory of server cube-2 — assign the server again`,
+		"/dev/sdb": `install disk "/dev/sdb" of server cube-2 is 4.0 GiB, smaller than the 32 GiB minimum — assign the server again`,
+	} {
+		dir, keyFile := deployDataWithDisks(t, inspect, osDisk)
+		logs := captureStdLog(t)
+		fake := orchestrator.NewFakeExecutor()
+		srv := newTestServerCfg(t, Config{DataDir: dir, SecretKeyFile: keyFile, DeployExecutor: fake,
+			DeployConfig: orchestrator.Config{PollInterval: time.Millisecond, StageTimeout: 2 * time.Second}})
+		problems := planProblems(t, srv.URL)
+		if problems["cube-2"] != want || problems["cube-1"] != "" || problems["cube-3"] != "" {
+			t.Fatalf("osDisk %s: plan problems = %q, want only cube-2: %q", osDisk, problems, want)
+		}
+		code, body := startDeploy(t, srv.URL)
+		if code != 400 || !strings.Contains(body, "deploy refused: node cube-2: ") || !strings.Contains(body, strings.ReplaceAll(want, `"`, `\"`)) {
+			t.Fatalf("osDisk %s: start = %d %s, want 400 with the plan's problem", osDisk, code, body)
+		}
+		line := "deploy refused: cluster " + depClusterID + " node cube-2: " + want
+		if n := strings.Count(logs.String(), line); n != 1 {
+			t.Fatalf("osDisk %s: refusal logged %d time(s), want 1:\n%s", osDisk, n, logs.String())
+		}
+		if len(fake.BootCalls()) != 0 {
+			t.Fatal("a BMC was touched")
+		}
+	}
+}
+
+// A device path against a disk list with BMC names only (Redfish, no Inspect)
+// cannot be checked: plan shows no problem and the start is accepted.
+func TestDeployAcceptsDevicePathOnBMCNamedInventory(t *testing.T) {
+	bmc := []inventory.Disk{
+		{Name: "Solid State Disk 0:1:0", SizeBytes: 480103981056},
+		{Name: "Physical Disk 0:1:3", SizeBytes: 4000225165312},
+	}
+	dir, keyFile := deployDataWithDisks(t, bmc, "/dev/sda")
+	srv := newTestServerCfg(t, Config{DataDir: dir, SecretKeyFile: keyFile, DeployExecutor: orchestrator.NewFakeExecutor(),
+		DeployConfig: orchestrator.Config{PollInterval: time.Millisecond, StageTimeout: 2 * time.Second}})
+	if p := planProblems(t, srv.URL); p["cube-2"] != "" {
+		t.Fatalf("plan problem = %q, want none", p["cube-2"])
+	}
+	if code, body := startDeploy(t, srv.URL); code != 202 {
+		t.Fatalf("start = %d %s, want 202", code, body)
+	}
+}
+
+// The assignment route follows the same rule.
+func TestAssignAcceptsDevicePathOnBMCNamedInventory(t *testing.T) {
+	srv := newTestServerCfg(t, Config{Discoverer: fakeDiscoverer{inv: inventory.Inventory{Serial: "SN", Source: "redfish", Disks: []inventory.Disk{
+		{Name: "Solid State Disk 0:1:0", SizeBytes: 480103981056},
+	}}}})
+	resp := do(t, "POST", srv.URL+"/api/v1/machines", []byte(`{"label":"srv-1","bmc":{"address":"192.0.2.11","username":"admin","password":"pw"}}`))
+	m := decodeMachine(t, resp.Body)
+	resp.Body.Close()
+	if code, body := assignDisk(t, srv, m.ID, "/dev/sda"); code != 200 {
+		t.Fatalf("assign /dev/sda = %d %s, want 200", code, body)
+	}
+	if code, body := assignDisk(t, srv, m.ID, ""); code != 400 || !strings.Contains(body, "no install disk is set") {
+		t.Fatalf("assign empty = %d %s, want 400", code, body)
+	}
 }
 
 // A subset that leaves the master out is accepted and its nodes are not held.

@@ -3,13 +3,15 @@ import { useState } from 'react'
 import {
   importMachines,
   ImportResult,
+  importSummary,
   importTemplateUrl,
 } from '../../api/machines'
 
 export type ImportMachinesModalProps = {
   isOpen: boolean
   onCancel: () => void
-  onDone: () => void
+  // Called after a file with no skipped rows; the dialog then closes.
+  onDone: (result: ImportResult) => void
 }
 
 export const ImportMachinesModal = (props: ImportMachinesModalProps) => {
@@ -29,8 +31,8 @@ export const ImportMachinesModal = (props: ImportMachinesModalProps) => {
     try {
       const res = await importMachines(file)
       setResult(res)
-      if (res.errors.length === 0) {
-        onDone()
+      if (!res.errors?.length) {
+        onDone(res)
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -73,19 +75,10 @@ export const ImportMachinesModal = (props: ImportMachinesModalProps) => {
         />
         {result && (
           <CosInlineNotification
-            type={result.errors.length ? 'warning' : 'positive'}
+            type={result.errors?.length ? 'warning' : 'positive'}
             isClosable={false}
           >
-            {`Imported ${result.created} machine(s)` +
-              (result.errors.length
-                ? `; ${result.errors.length} row(s) skipped: ` +
-                  result.errors
-                    .map((e) => `row ${e.row} (${e.message})`)
-                    .join(', ')
-                : '.') +
-              (result.created
-                ? ' Their hardware is being read in the background; a server can be assigned once its status is Ready.'
-                : '')}
+            {importSummary(result)}
           </CosInlineNotification>
         )}
         {error && (

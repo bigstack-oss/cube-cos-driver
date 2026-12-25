@@ -109,6 +109,63 @@ describe('DeployModal', () => {
   })
 })
 
+describe('DeployModal with unreadable BMC passwords', () => {
+  it('lists every affected server, not only the first one the plan names', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (typeof url === 'string' && url.endsWith('/deploy/plan')) {
+        return new Response(
+          JSON.stringify({ message: 're-enter the BMC password for server srv-1: unreadable' }),
+          { status: 409 },
+        )
+      }
+      return new Response('null', { status: 404 })
+    })
+    render(
+      <DeployModal
+        isOpen
+        clusterId="c1"
+        unreadableServers={['srv-1', 'srv-2', 'srv-3']}
+        onCancel={() => {}}
+        onStarted={() => {}}
+      />,
+    )
+    await waitFor(() => expect(screen.getByText('Deploy refused')).toBeTruthy())
+    expect(screen.getByText(/3 server\(s\) of this cluster cannot be read: srv-1, srv-2, srv-3\./)).toBeTruthy()
+    expect(screen.queryByText(/re-enter the BMC password for server srv-1/)).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Power on & deploy' }).hasAttribute('disabled'),
+    ).toBe(true)
+  })
+})
+
+describe('DeployModal with a plan problem', () => {
+  it('shows what the start would refuse and keeps deploy disabled', async () => {
+    const problem =
+      'install disk "/dev/sdz" is not in the inventory of server srv-2 — assign the server again'
+    fetchMock.mockImplementation(async (url: string) => {
+      if (typeof url === 'string' && url.endsWith('/deploy/plan')) {
+        return new Response(
+          JSON.stringify({
+            allAssigned: true,
+            nodes: [
+              { hostname: 'cube-1', assigned: true, machineLabel: 'srv-1', osDisk: '/dev/sda' },
+              { hostname: 'cube-2', assigned: true, machineLabel: 'srv-2', osDisk: '/dev/sdz', problem },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response('null', { status: 404 })
+    })
+    render(<DeployModal isOpen clusterId="c1" onCancel={() => {}} onStarted={() => {}} />)
+    await waitFor(() => expect(screen.getByText('Install disk refused')).toBeTruthy())
+    expect(screen.getByText(`cube-2: ${problem}`)).toBeTruthy()
+    expect(
+      screen.getByRole('button', { name: 'Power on & deploy' }).hasAttribute('disabled'),
+    ).toBe(true)
+  })
+})
+
 describe('deployBanner', () => {
   it('is silent while running and for a driver without a status', () => {
     expect(deployBanner({ status: 'running' })).toBeNull()
@@ -123,6 +180,48 @@ describe('deployBanner', () => {
     expect(b?.type).toBe('error')
     expect(b?.title).toBe('Deployment failed')
     expect(b?.text).toContain('master cube-1 failed (APPLY_FAILED): boom')
+  })
+
+  it('puts one full stop between the reason and the advice', () => {
+    expect(
+      deployBanner({
+        status: 'failed',
+        statusReason: 'master cube-1 failed (APPLY_FAILED): hex_config apply failed',
+      })?.text,
+    ).toBe(
+      'master cube-1 failed (APPLY_FAILED): hex_config apply failed. Fix the cause, then deploy the cluster again.',
+    )
+  })
+
+  it('does not repeat advice the reason already gives', () => {
+    const reason =
+      "node cube-3 failed (RESTORE_TIMEOUT): no progress in restore for 1 minute, the time limit of this step. Check the server's console, then deploy the cluster again."
+    expect(deployBanner({ status: 'failed', statusReason: reason })?.text).toBe(reason)
+  })
+
+  it('says set ready is still running until it has finished', () => {
+    const cell = (status: 'active' | 'done') => ({
+      'cube-1': {
+        hostname: 'cube-1',
+        machineId: 'm1',
+        state: 'done' as const,
+        updatedAt: '',
+        light1: 'green' as const,
+        light2: 'green' as const,
+        phase: 'done' as const,
+        progress: [{ name: 'set-ready', status }],
+      },
+    })
+    const installed = deployBanner({ status: 'done', setReadyDone: false, nodes: cell('active') })
+    expect(installed?.title).toBe('All nodes installed')
+    expect(installed?.text).toMatch(/Set ready is still running on the master/)
+    const ready = deployBanner({ status: 'done', setReadyDone: true, nodes: cell('done') })
+    expect(ready?.title).toBe('Cluster ready')
+    expect(ready?.text).toBe('Every node finished applying its snapshot. Set ready has finished.')
+    // A run without the master has no set-ready step to wait for.
+    expect(deployBanner({ status: 'done', nodes: {} })?.text).toBe(
+      'Every node finished applying its snapshot.',
+    )
   })
 
   it('tells cancelled and done apart', () => {

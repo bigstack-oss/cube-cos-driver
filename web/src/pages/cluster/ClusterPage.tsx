@@ -142,6 +142,14 @@ export const ClusterPage = () => {
     .filter((n) => !!serverByHostname[n.hostname] && !osDiskByHostname[n.hostname])
     .map((n) => n.hostname)
   const hasMissingOsDisk = missingOsDisk.length > 0
+  // Servers of this cluster whose stored BMC password the driver cannot read.
+  const unreadableServers = [
+    ...new Set(
+      Object.values(serverByHostname)
+        .filter((m) => m.passwordUnreadable)
+        .map((m) => m.label),
+    ),
+  ].sort()
   // A server may be assigned across clusters, but within THIS cluster it must
   // map to one node — a duplicate is a non-blocking error that gates Deploy.
   const duplicateAssigns = Object.entries(hostsByMachine)
@@ -291,7 +299,10 @@ export const ClusterPage = () => {
         )}
         <CosButton
           disabled={!allAssigned || hasDuplicateAssign || hasMissingOsDisk}
-          onClick={() => setDeployOpen(true)}
+          onClick={() => {
+            refreshMachines()
+            setDeployOpen(true)
+          }}
         >
           {!allAssigned
             ? 'Deploy (assign all servers first)'
@@ -359,18 +370,12 @@ export const ClusterPage = () => {
           }
           onCancel={() => setAssigningNode(undefined)}
           onFinish={async ({ machineId, osDisk, node: updated }) => {
-            try {
-              await assignMachine(machineId, sid, updated.hostname, osDisk)
-              // Rewrite the node's topology/roles to match the assigned box.
-              setNodes(
-                nodes.map((n) => (n.id === updated.id ? updated : n)),
-              )
-              touch()
-              refreshMachines()
-            } catch (e) {
-              setSaveError(e instanceof Error ? e.message : String(e))
-              setSaveState('error')
-            }
+            // A refusal rejects: the dialog shows it and keeps the choices.
+            await assignMachine(machineId, sid, updated.hostname, osDisk)
+            // Rewrite the node's topology/roles to match the assigned box.
+            setNodes(nodes.map((n) => (n.id === updated.id ? updated : n)))
+            touch()
+            refreshMachines()
             setAssigningNode(undefined)
           }}
         />
@@ -454,6 +459,7 @@ export const ClusterPage = () => {
       <DeployModal
         isOpen={deployOpen}
         clusterId={sid}
+        unreadableServers={unreadableServers}
         onCancel={() => setDeployOpen(false)}
         onStarted={() => {
           setDeployOpen(false)

@@ -1,10 +1,18 @@
-import { CosButton, CosModal, CosTag, GetCosBasicTable } from '@cube-frontend/ui-library'
+import {
+  CosButton,
+  CosInlineNotification,
+  CosModal,
+  CosStatus,
+  CosTag,
+  GetCosBasicTable,
+} from '@cube-frontend/ui-library'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   createMachine,
   deleteMachine,
   fetchMachineHardware,
   getInspectStatus,
+  importSummary,
   InspectStatus,
   listMachines,
   startInspect,
@@ -20,6 +28,7 @@ import {
 import { ImportMachinesModal } from './ImportMachinesModal'
 import { MachineDetails } from './MachineDetails'
 import { MachineModal } from './MachineModal'
+import { nowrap } from '../../utils/text'
 
 const Table = GetCosBasicTable<MachineRow>()
 
@@ -65,6 +74,8 @@ export const HardwarePage = () => {
   const [inspectImage, setInspectImage] = useState('')
   const [inspects, setInspects] = useState<InspectStatus[]>([])
   const [modalError, setModalError] = useState('')
+  const [inspectError, setInspectError] = useState('')
+  const [importNotice, setImportNotice] = useState('')
   const [deletingMachine, setDeletingMachine] = useState<Machine | null>(null)
   const inspectPoll = useRef<ReturnType<typeof setInterval> | null>(null)
 
@@ -177,7 +188,8 @@ export const HardwarePage = () => {
       setSelected(new Set())
       refreshInspects()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      // Shown in the confirm dialog, which stays open.
+      setInspectError(e instanceof Error ? e.message : String(e))
     }
   }
 
@@ -185,6 +197,7 @@ export const HardwarePage = () => {
     s === 'reported' ? 'cyan' : s === 'error' ? 'dark' : 'primary-blue'
 
   const rows = machines.map(toRow)
+  const unreadable = machines.filter((m) => m.passwordUnreadable)
 
   return (
     <div className="flex flex-col gap-y-6 p-8">
@@ -212,7 +225,10 @@ export const HardwarePage = () => {
         <CosButton
           type="secondary"
           disabled={selected.size === 0}
-          onClick={() => setInspectConfirm(true)}
+          onClick={() => {
+            setInspectError('')
+            setInspectConfirm(true)
+          }}
         >
           {`Inspect selected (${selected.size})`}
         </CosButton>
@@ -220,6 +236,29 @@ export const HardwarePage = () => {
           <span className="primary-body4 text-status-negative">{error}</span>
         )}
       </div>
+
+      {unreadable.length > 0 && (
+        <CosInlineNotification
+          type="error"
+          isClosable={false}
+          title={nowrap('Stored BMC passwords cannot be read')}
+        >
+          {`The driver's key cannot read the stored BMC password of ${unreadable.length} server(s). ` +
+            "Restore the driver's key file (or the previous SNAPSHOT_SECRET_KEY) and restart the driver. " +
+            'This fixes all servers at once. ' +
+            'Otherwise, edit each server and enter its BMC password again.'}
+        </CosInlineNotification>
+      )}
+
+      {importNotice && (
+        <CosInlineNotification
+          type="positive"
+          title={nowrap('Import finished')}
+          onClose={() => setImportNotice('')}
+        >
+          {importNotice}
+        </CosInlineNotification>
+      )}
 
       {inspects.length > 0 && (
         <div className="flex flex-col gap-y-2 rounded-md border border-functional-border-divider p-4">
@@ -236,16 +275,24 @@ export const HardwarePage = () => {
 
       <Table rows={rows} isLoading={loading}>
         <Table.Column label="" property="id" fitContent>
-          {(id: string) => (
+          {(id: string, row: MachineRow) => (
             <input
               type="checkbox"
               checked={selected.has(id)}
+              disabled={!!row.machine.passwordUnreadable}
+              title={
+                row.machine.passwordUnreadable
+                  ? 'Cannot inspect: the BMC password cannot be read'
+                  : undefined
+              }
               onChange={() => toggle(id)}
               aria-label="select for inspect"
             />
           )}
         </Table.Column>
-        <Table.Column label="Label" property="label" emphasize />
+        <Table.Column label="Label" property="label" emphasize>
+          {(label: string) => <span className="whitespace-nowrap">{label}</span>}
+        </Table.Column>
         <Table.Column label="BMC address" property="address" />
         <Table.Column label="Serial" property="serial" />
         <Table.Column label="CPU" property="cpu" />
@@ -256,12 +303,14 @@ export const HardwarePage = () => {
           {(_: string, row: MachineRow) => {
             const st = hardwareStatus(row.machine)
             return (
-              <span
-                title={st.text}
-                className={`secondary-body5 ${st.ok ? 'text-functional-text-light' : 'text-status-negative'}`}
-              >
-                {st.text}
-              </span>
+              <div className="flex flex-col gap-y-1">
+                <CosStatus status={st.kind} message={st.label} />
+                {st.detail && (
+                  <span className="secondary-body5 text-functional-text-light">
+                    {st.detail}
+                  </span>
+                )}
+              </div>
             )
           }}
         </Table.Column>
@@ -326,9 +375,13 @@ export const HardwarePage = () => {
 
       <ImportMachinesModal
         isOpen={importOpen}
-        onCancel={() => setImportOpen(false)}
-        onDone={() => {
+        onCancel={() => {
           setImportOpen(false)
+          refresh()
+        }}
+        onDone={(result) => {
+          setImportOpen(false)
+          setImportNotice(importSummary(result))
           refresh()
         }}
       />
@@ -351,6 +404,17 @@ export const HardwarePage = () => {
           <div className="mt-3">
             <ImagePicker onChange={setInspectImage} />
           </div>
+          {inspectError && (
+            <div className="mt-3">
+              <CosInlineNotification
+                type="error"
+                isClosable={false}
+                title={nowrap('Inspect refused')}
+              >
+                {inspectError}
+              </CosInlineNotification>
+            </div>
+          )}
         </CosModal>
       )}
 

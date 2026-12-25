@@ -2,12 +2,16 @@
 // bind its real NICs to the snapshot's network topology (correcting IF.N
 // picks with real hardware info). Binds the machine to the node and applies
 // any interface-label corrections back onto the node config.
-import { CosButton } from '@cube-frontend/ui-library'
+import { CosButton, CosInlineNotification } from '@cube-frontend/ui-library'
 import { useEffect, useMemo, useState } from 'react'
 import {
   cosNics,
+  Disk,
   formatBytes,
+  hasOsDeviceNames,
+  isBelowOsDiskMin,
   Machine,
+  MIN_OS_DISK_BYTES,
   NIC,
   osEligibleDisks,
   unassignableReason,
@@ -17,6 +21,7 @@ import { Select } from '../../../components/form/Select'
 import { WizardModal, WizardStep } from '../../../components/WizardModal'
 import { NodeWizard } from '../../../components/wizards/node/NodeWizard'
 import { SnapshotNetworkMapper } from './SnapshotNetworkMapper'
+import { nowrap } from '../../../utils/text'
 
 export type AssignResult = {
   machineId: string
@@ -30,7 +35,9 @@ export type AssignServerFlowProps = {
   machines: Machine[]
   currentMachineId?: string
   onCancel: () => void
-  onFinish: (result: AssignResult) => void
+  // Rejects when the driver refuses the assignment; the dialog then stays
+  // open with the message.
+  onFinish: (result: AssignResult) => void | Promise<void>
 }
 
 export const AssignServerFlow = (props: AssignServerFlowProps) => {
@@ -61,13 +68,19 @@ export const AssignServerFlow = (props: AssignServerFlowProps) => {
   const [osDisk, setOsDisk] = useState<string>('')
   const [ports, setPorts] = useState<NIC[]>([])
   const [workingNode, setWorkingNode] = useState<NodeConfig>(node)
+  const [refusal, setRefusal] = useState('')
+  const [busy, setBusy] = useState(false)
 
   const machine = machines.find((m) => m.id === machineId)
+  // The 32 GiB floor applies only to disks named by device, as in the driver.
+  const deviceNamed = hasOsDeviceNames(machine?.inventory)
+  const tooSmallDisk = (d: Disk) => deviceNamed && isBelowOsDiskMin(d)
 
   useEffect(() => {
     if (!isOpen) return
     setMachineId(currentMachineId)
     setWorkingNode(node)
+    setRefusal('')
   }, [isOpen, currentMachineId, node])
 
   useEffect(() => {
@@ -77,12 +90,15 @@ export const AssignServerFlow = (props: AssignServerFlowProps) => {
     }
     setPorts(cosNics(machine.inventory.nics))
     // Default to the assigned disk, else the first OS-eligible (local physical)
-    // disk — never a SAN LUN or virtual media.
+    // disk of at least the minimum size — never a SAN LUN or virtual media.
     setOsDisk(
       machine.assignment?.osDisk ??
-        osEligibleDisks(machine.inventory)[0]?.name ??
+        osEligibleDisks(machine.inventory).find(
+          (d) => !(hasOsDeviceNames(machine.inventory) && isBelowOsDiskMin(d)),
+        )?.name ??
         '',
     )
+    setRefusal('')
   }, [machineId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!isOpen) return null
@@ -135,12 +151,33 @@ export const AssignServerFlow = (props: AssignServerFlowProps) => {
     },
     {
       label: 'OS disk',
-      canNext: osDisk !== '',
+      // A too-small disk kept from an older assignment cannot go on.
+      canNext:
+        osDisk !== '' &&
+        !osEligibleDisks(machine?.inventory).some(
+          (d, i) =>
+            (d.name || d.model || `disk-${i}`) === osDisk && tooSmallDisk(d),
+        ),
       content: (
         <div className="flex flex-col gap-y-2">
           <span className="primary-body3 font-semibold">
             CubeCOS install disk
           </span>
+          {deviceNamed || osEligibleDisks(machine?.inventory).length === 0 ? (
+            <p className="secondary-body5 text-functional-text-light">
+              {`The install disk must be at least ${formatBytes(MIN_OS_DISK_BYTES)}.`}
+            </p>
+          ) : (
+            <CosInlineNotification
+              type="warning"
+              isClosable={false}
+              title={nowrap('Disks listed by BMC name')}
+            >
+              The installer cannot use a BMC disk name. It installs on the
+              first eligible local disk, whichever disk is picked here. Run
+              Inspect on the Hardware page to choose the disk by device name.
+            </CosInlineNotification>
+          )}
           {(() => {
             const eligible = osEligibleDisks(machine?.inventory)
             const total = machine?.inventory?.disks?.length ?? 0
@@ -160,21 +197,39 @@ export const AssignServerFlow = (props: AssignServerFlowProps) => {
               <>
                 {eligible.map((d, i) => {
                   const name = d.name || d.model || `disk-${i}`
+                  const tooSmall = tooSmallDisk(d)
                   return (
                     <label
                       key={i}
-                      className="primary-body4 flex items-center gap-x-2"
+                      className={`primary-body4 flex items-center gap-x-2 ${tooSmall ? 'text-functional-disable-text' : ''}`}
                     >
                       <input
                         type="radio"
                         name="os-disk"
                         checked={osDisk === name}
-                        onChange={() => setOsDisk(name)}
+                        disabled={tooSmall}
+                        onChange={() => {
+                          setOsDisk(name)
+                          setRefusal('')
+                        }}
                       />
                       {`${name}${d.type ? ` · ${d.type}` : ''}${d.sizeBytes ? ` · ${formatBytes(d.sizeBytes)}` : ''}`}
+                      {tooSmall && (
+                        <span className="secondary-body5 text-functional-text-light">
+                          {`Too small: below the ${formatBytes(MIN_OS_DISK_BYTES)} minimum`}
+                        </span>
+                      )}
                     </label>
                   )
                 })}
+                {osDisk !== '' &&
+                  !eligible.some(
+                    (d, i) => (d.name || d.model || `disk-${i}`) === osDisk,
+                  ) && (
+                    <p className="secondary-body5 text-functional-text-light">
+                      {`Current install disk: ${osDisk}. It is kept unless another disk is picked.`}
+                    </p>
+                  )}
                 {excluded > 0 && (
                   <p className="secondary-body5 text-functional-text-light">
                     {excluded} SAN / virtual / RAID-member device(s) hidden — only OS-visible local
@@ -220,10 +275,30 @@ export const AssignServerFlow = (props: AssignServerFlowProps) => {
         title={`Assign server to ${node.hostname}`}
         steps={steps}
         finishText="Assign"
+        busy={busy}
+        notice={
+          refusal && (
+            <CosInlineNotification
+              type="error"
+              isClosable={false}
+              title={nowrap('Assignment refused')}
+            >
+              {refusal}
+            </CosInlineNotification>
+          )
+        }
         onCancel={onCancel}
-        onFinish={() => {
+        onFinish={async () => {
           if (!machine) return
-          onFinish({ machineId: machine.id, osDisk, node: workingNode })
+          setBusy(true)
+          setRefusal('')
+          try {
+            await onFinish({ machineId: machine.id, osDisk, node: workingNode })
+          } catch (e) {
+            setRefusal(e instanceof Error ? e.message : String(e))
+          } finally {
+            setBusy(false)
+          }
         }}
       />
       {/* On-the-fly node-network edit: Network + Role (role type locked), no

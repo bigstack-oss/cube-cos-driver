@@ -155,19 +155,28 @@ not checked against stored clusters.
 - `clusterId` or `hostname` is missing;
 - the machine has no inventory yet (`... has no hardware inventory — fetch its
   hardware first`): its installer's check-in could never be matched;
-- `osDisk` is empty, or is not a disk of the machine's inventory. Names match
-  with or without `/dev/` and without regard to case; a RAID virtual disk is
-  named as the inventory lists it. An inventory that lists no disks (IPMI
-  only) cannot be checked: run an inspect first;
-- the disk is smaller than 32 GiB. This is a floor against a wrong pick, not
+- `osDisk` is empty;
+- the inventory names its disks by device (`/dev/sda`, `nvme0n1`: an Inspect
+  inventory) and `osDisk` is not one of them. Names match with or without
+  `/dev/` and without regard to case; a RAID virtual disk is named as the
+  inventory lists it;
+- that disk is smaller than 32 GiB. This is a floor against a wrong pick, not
   the size an image needs; a disk of unknown size passes.
+
+An inventory that lists disks by BMC names only (`Physical Disk 0:1:3`: a
+Redfish fetch with no Inspect), or lists no disks, cannot be matched to a
+device path. Any non-empty `osDisk` is then accepted and neither check is
+made. The disk list decides, not `inventory.source`: a later fetch changes
+`source`. The installer uses `osDisk` only when it is a block device path
+such as `/dev/sda`; any other value is ignored and the installer picks the
+first eligible local disk.
 
 ### `POST /api/v1/machines/import`
 
 Multipart upload (`file` field, at most 8 MiB in memory) of an `.xlsx` or
 `.csv` with header columns `label, bmc_address, bmc_username, bmc_password`.
 `200 {"created": N, "fetching": N, "errors": [{"row": R, "message": "..."}]}`
-(`errors` is `null` when there are none). `400` for a missing `file` field,
+(`errors` is `[]` when there are none). `400` for a missing `file` field,
 another file type, or an unreadable file.
 
 Rows are stored without contacting the BMC, so a wrong address or password is
@@ -201,13 +210,16 @@ Drives a fully assigned cluster's nodes through network boot, preflight, restore
   "nodes": [
     { "hostname": "cube-1", "assigned": true, "machineLabel": "cube-1",
       "bmcAddress": "10.0.0.11", "osDisk": "sda", "macs": ["02:00:00:00:00:01"],
-      "conflict": "" }
+      "conflict": "", "problem": "" }
   ]
 }
 ```
 
 `conflict` names another cluster whose running deploy already uses this node's
-machine; it is omitted when there is none. `200` when every node is assigned,
+machine; it is omitted when there is none. `problem` is why the start would
+refuse this node's install disk, in the words of the start's refusal (`install
+disk "/dev/sdz" is not in the inventory of server <label> — assign the server
+again`); it is omitted when there is none. `200` when every node is assigned,
 `409` with the same body when not, `404` for an unknown cluster.
 
 ### `POST /api/v1/clusters/{id}/deploy`
@@ -229,10 +241,13 @@ machine; it is omitted when there is none. `200` when every node is assigned,
 | Status | When |
 |---|---|
 | `202` | Started; the body is the status document below. A running deploy of the same cluster is replaced, also while its servers are still booting from the network: the PXE default it holds is given back first. |
-| `400` | `confirm` is not `true`; `hostnames` matches no node; a node has an enabled interface with an IP address and no usable netmask; or a node's install disk fails the check of the assignment route (`deploy refused: node <host>: ...`), for example an assignment stored by an older driver. |
+| `400` | `confirm` is not `true`; `hostnames` matches no node; a node has an enabled interface with an IP address and no usable netmask; or a node's install disk fails the check of the assignment route (`deploy refused: node <host>: ...`, the `problem` of that node in the plan), for example an assignment stored by an older driver. |
 | `404` | Unknown cluster. |
 | `409` | A node has no machine assigned; a machine's stored BMC password is unreadable (`deploy refused: re-enter the BMC password for server <label>: ...`); a node's machine is in another cluster's running deploy; the driver has no PXE folder (`deploy refused: PXE_ROOT is not set ...`, not under `--simulate`); the PXE folder has no readable `grub.cfg` (`deploy refused: PXE_ROOT has no readable grub.cfg ...`); or the shared PXE default is held by another cluster's deploy or an inspect (`PXE default is busy ...`). Nothing is power-cycled. |
 | `500` | The deploy could not start for another reason, for example an `image` that is not a menu entry (`no menuentry ...`). |
+
+A `400` or `409` refusal other than a missing `confirm` writes one line to the driver log: `deploy refused: cluster <id>
+[node <host>]: <reason>`.
 
 **A subset without the master.** The master is the first control node. When
 `hostnames` leaves it out (the example above, to redeploy `cube-2` and

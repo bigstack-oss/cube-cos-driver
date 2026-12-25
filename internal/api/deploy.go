@@ -146,6 +146,24 @@ type planRow struct {
 	// Conflict names another cluster whose ACTIVE deploy already claims this
 	// row's machine — deploying now would race it, so start refuses (409).
 	Conflict string `json:"conflict,omitempty"`
+	// Problem is why start would refuse this node (its install disk); empty
+	// when there is none.
+	Problem string `json:"problem,omitempty"`
+}
+
+// logSafe strips line breaks so a stored value cannot forge a log line.
+func logSafe(s string) string {
+	return strings.NewReplacer("\n", "", "\r", "").Replace(s)
+}
+
+// logRefused writes the one log line of a refused deploy start. node is ""
+// when the refusal is not about one node.
+func logRefused(cluster, node, reason string) {
+	who := "cluster " + logSafe(cluster)
+	if node != "" {
+		who += " node " + logSafe(node)
+	}
+	log.Printf("deploy refused: %s: %s", who, logSafe(reason))
 }
 
 // clusterName resolves a cluster's display name, falling back to its ID.
@@ -222,6 +240,9 @@ func (h *deployHandlers) buildNodes(id string) (nodes []orchestrator.Node, rows 
 		row.OSDisk = osDisk
 		row.MACs = macs
 		row.Conflict = h.activeConflict(m, id)
+		if derr := m.CheckOSDisk(osDisk); derr != nil {
+			row.Problem = derr.Error() + " — assign the server again"
+		}
 		rows = append(rows, row)
 		nodes = append(nodes, orchestrator.Node{
 			Hostname:   node.Hostname,
@@ -286,6 +307,7 @@ func (h *deployHandlers) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, inventory.ErrPasswordUnreadable) {
+		logRefused(id, "", err.Error())
 		writeError(w, http.StatusConflict, "deploy refused: %v", err)
 		return
 	}
@@ -294,6 +316,7 @@ func (h *deployHandlers) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !allAssigned {
+		logRefused(id, "", "not every node has a server assigned")
 		writeError(w, http.StatusConflict, "every node must be assigned a server before deploy")
 		return
 	}
@@ -301,6 +324,7 @@ func (h *deployHandlers) start(w http.ResponseWriter, r *http.Request) {
 	// its check-ins would resolve to that deploy, not this one.
 	for _, row := range rows {
 		if row.Conflict != "" {
+			logRefused(id, row.Hostname, "machine "+row.MachineLabel+" is in an active deploy for cluster "+row.Conflict)
 			writeError(w, http.StatusConflict,
 				"machine %s (node %s) is in an active deploy for cluster %s — wait for it to finish or cancel it",
 				row.MachineLabel, row.Hostname, row.Conflict)
@@ -321,19 +345,20 @@ func (h *deployHandlers) start(w http.ResponseWriter, r *http.Request) {
 		nodes = filtered
 	}
 	if len(nodes) == 0 {
+		logRefused(id, "", "hostnames matches no node")
 		writeError(w, http.StatusBadRequest, "no matching nodes to deploy")
 		return
 	}
-	// Refuse an install disk the server does not have or that is too small,
-	// before anything is power-cycled.
+	// Refuse an install disk the plan reports a problem for, before anything
+	// is power-cycled.
+	problems := map[string]string{}
+	for _, row := range rows {
+		problems[row.Hostname] = row.Problem
+	}
 	for _, n := range nodes {
-		m, merr := h.machines.Get(n.MachineID)
-		if merr != nil {
-			writeError(w, http.StatusInternalServerError, "%v", merr)
-			return
-		}
-		if derr := m.CheckOSDisk(n.OSDisk); derr != nil {
-			writeError(w, http.StatusBadRequest, "deploy refused: node %s: %v — assign the server again", n.Hostname, derr)
+		if p := problems[n.Hostname]; p != "" {
+			logRefused(id, n.Hostname, p)
+			writeError(w, http.StatusBadRequest, "deploy refused: node %s: %s", n.Hostname, p)
 			return
 		}
 	}
@@ -344,6 +369,7 @@ func (h *deployHandlers) start(w http.ResponseWriter, r *http.Request) {
 	if detail, derr := h.clusters.Detail(id); derr == nil {
 		for _, n := range detail.NodeData {
 			if verr := generator.ValidateNodeNetwork(n); verr != nil {
+				logRefused(id, n.Hostname, verr.Error())
 				writeError(w, http.StatusBadRequest, "node %s: %v", n.Hostname, verr)
 				return
 			}
@@ -353,16 +379,19 @@ func (h *deployHandlers) start(w http.ResponseWriter, r *http.Request) {
 	// Refuse before Start touches a BMC: nothing would arm the boot entry.
 	if h.pxeRoot == "" {
 		if h.realHW {
+			logRefused(id, "", "PXE_ROOT is not set")
 			writeError(w, http.StatusConflict, "deploy refused: PXE_ROOT is not set — start the driver with PXE_ROOT (--pxe-root) set to the folder that holds the PXE server's grub.cfg")
 			return
 		}
 	} else if err := pxe.Check(h.pxeRoot); err != nil {
+		logRefused(id, "", err.Error())
 		writeError(w, http.StatusConflict, "deploy refused: %v", err)
 		return
 	}
 
 	dep, err := h.mgr.Start(id, nodes, master, h.verifyTargets(id), body.Manual, body.Image, body.OptOutRepair, body.SimulateAirgap)
 	if errors.Is(err, pxe.ErrBusy) || errors.Is(err, pxe.ErrUnusable) {
+		logRefused(id, "", err.Error())
 		writeError(w, http.StatusConflict, "%v", err)
 		return
 	}

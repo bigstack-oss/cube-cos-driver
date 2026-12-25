@@ -1,7 +1,7 @@
 // Live enterprise-module install progress: polls getInstall while running,
 // renders the step list with streamed output, manual Next gating, cancel,
 // and the completion card. Mirrors DeployProgress's polling shape.
-import { CosButton, CosTag } from '@cube-frontend/ui-library'
+import { CosButton, CosInlineNotification, CosTag } from '@cube-frontend/ui-library'
 import ChevronRight from '@cube-frontend/ui-library/icons/monochrome/chevron_right.svg?react'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -15,6 +15,7 @@ import {
   StepState,
   StepStats,
 } from '../../api/enterprise'
+import { nowrap } from '../../utils/text'
 
 export type InstallProgressProps = {
   clusterId: string
@@ -290,6 +291,20 @@ export function InstallProgress({ clusterId, module, install, onClose }: Install
             </pre>
           )}
         </div>
+      )}
+
+      {(inst.Warnings?.length ?? 0) > 0 && (
+        <CosInlineNotification
+          type="warning"
+          isClosable={false}
+          title={nowrap('Checks skipped')}
+        >
+          <div className="flex flex-col gap-y-1">
+            {inst.Warnings!.map((w) => (
+              <span key={w}>{w}</span>
+            ))}
+          </div>
+        </CosInlineNotification>
       )}
 
       {inst.State === 'done' && (

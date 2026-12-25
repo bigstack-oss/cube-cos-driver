@@ -101,6 +101,8 @@ export type PlanRow = {
   macs?: string[]
   /** Another cluster whose active deploy already claims this machine. */
   conflict?: string
+  /** Why the start would refuse this node (its install disk). */
+  problem?: string
 }
 
 export type Plan = { allAssigned: boolean; nodes: PlanRow[] }
@@ -117,19 +119,38 @@ export const getDeployPlan = async (id: string): Promise<Plan> => {
   return body
 }
 
+const RETRY_ADVICE = 'Fix the cause, then deploy the cluster again.'
+
+// failedText joins the driver's reason and the advice: one full stop between
+// them, and no second advice when the reason already carries one.
+const failedText = (reason?: string): string => {
+  const r = (reason ?? '').trim()
+  if (!r) return `A node failed. ${RETRY_ADVICE}`
+  const sentence = /[.!?]$/.test(r) ? r : `${r}.`
+  return /deploy the cluster again/i.test(sentence)
+    ? sentence
+    : `${sentence} ${RETRY_ADVICE}`
+}
+
+// setReadyCell is the master's set-ready cell; undefined when this run has
+// none (the master is not part of it, or an older driver).
+const setReadyCell = (d: Pick<Deploy, 'nodes'>): PhaseCell | undefined =>
+  Object.values(d.nodes ?? {})
+    .flatMap((n) => n.progress ?? [])
+    .find((c) => c.name === 'set-ready')
+
 // deployBanner is the overall-result line of the deploy progress card; null
 // while the deploy is running or its status is unknown (an older driver).
 export const deployBanner = (
-  d: Pick<Deploy, 'status' | 'statusReason'>,
+  d: Pick<Deploy, 'status' | 'statusReason'> &
+    Partial<Pick<Deploy, 'nodes' | 'setReadyDone'>>,
 ): { type: 'error' | 'warning' | 'positive'; title: string; text: string } | null => {
   switch (d.status) {
     case 'failed':
       return {
         type: 'error',
         title: 'Deployment failed',
-        text:
-          (d.statusReason ?? 'A node failed.') +
-          ' Fix the cause, then deploy the cluster again.',
+        text: failedText(d.statusReason),
       }
     case 'cancelled':
       return {
@@ -137,12 +158,23 @@ export const deployBanner = (
         title: 'Deployment cancelled',
         text: 'Cancelled by the operator. Deploy the cluster again to restart it.',
       }
-    case 'done':
+    case 'done': {
+      const installed = 'Every node finished applying its snapshot.'
+      if (d.setReadyDone) {
+        return {
+          type: 'positive',
+          title: 'Cluster ready',
+          text: `${installed} Set ready has finished.`,
+        }
+      }
       return {
         type: 'positive',
         title: 'All nodes installed',
-        text: 'Every node finished applying its snapshot.',
+        text: setReadyCell({ nodes: d.nodes ?? {} })
+          ? `${installed} Set ready is still running on the master. The cluster is not ready yet.`
+          : installed,
       }
+    }
   }
   return null
 }

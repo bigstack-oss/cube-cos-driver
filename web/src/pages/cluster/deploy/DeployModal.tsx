@@ -12,12 +12,15 @@ import {
   startDeploy,
   submitSetReady,
 } from '../../../api/deploy'
+import { nowrap } from '../../../utils/text'
 
 export type DeployModalProps = {
   isOpen: boolean
   clusterId: string
   onCancel: () => void
   onStarted: () => void
+  // Labels of this cluster's servers whose stored BMC password cannot be read.
+  unreadableServers?: string[]
 }
 
 const Field = (props: {
@@ -40,7 +43,7 @@ const Field = (props: {
 )
 
 export const DeployModal = (props: DeployModalProps) => {
-  const { isOpen, clusterId, onCancel, onStarted } = props
+  const { isOpen, clusterId, onCancel, onStarted, unreadableServers = [] } = props
   const [plan, setPlan] = useState<Plan | null>(null)
   const [error, setError] = useState('')
   const [starting, setStarting] = useState(false)
@@ -76,6 +79,7 @@ export const DeployModal = (props: DeployModalProps) => {
   if (!isOpen) return null
 
   const conflicts = plan?.nodes.filter((n) => n.conflict) ?? []
+  const problems = plan?.nodes.filter((n) => n.problem) ?? []
 
   const run = async () => {
     setStarting(true)
@@ -110,7 +114,11 @@ export const DeployModal = (props: DeployModalProps) => {
       size="md"
       actionText="Power on & deploy"
       actionButtonProps={{
-        disabled: !plan?.allAssigned || conflicts.length > 0 || starting,
+        disabled:
+          !plan?.allAssigned ||
+          conflicts.length > 0 ||
+          problems.length > 0 ||
+          starting,
         loading: starting,
       }}
       onActionClick={run}
@@ -197,7 +205,19 @@ export const DeployModal = (props: DeployModalProps) => {
           </div>
         </details>
 
-        {error && (
+        {unreadableServers.length > 0 && (
+          <CosInlineNotification
+            type="error"
+            isClosable={false}
+            title={nowrap('Deploy refused')}
+          >
+            {`The stored BMC password of ${unreadableServers.length} server(s) of this cluster cannot be read: ${unreadableServers.join(', ')}. ` +
+              "Restore the driver's key file and restart the driver, or enter each password again on the Hardware page."}
+          </CosInlineNotification>
+        )}
+
+        {/* The plan refusal names one server only; the notice above lists all. */}
+        {error && !(unreadableServers.length > 0 && !plan) && (
           <CosInlineNotification type="error" title="Error" isClosable={false}>
             {error}
           </CosInlineNotification>
@@ -227,6 +247,20 @@ export const DeployModal = (props: DeployModalProps) => {
               .map((n) => `${n.machineLabel} (${n.hostname}) → ${n.conflict}`)
               .join(', ')}{' '}
             — wait for that deploy to finish or cancel it first.
+          </CosInlineNotification>
+        )}
+
+        {problems.length > 0 && (
+          <CosInlineNotification
+            type="error"
+            isClosable={false}
+            title={nowrap('Install disk refused')}
+          >
+            <div className="flex flex-col gap-y-1">
+              {problems.map((n) => (
+                <span key={n.hostname}>{`${n.hostname}: ${n.problem}`}</span>
+              ))}
+            </div>
           </CosInlineNotification>
         )}
 

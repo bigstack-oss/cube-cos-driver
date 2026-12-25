@@ -21,6 +21,7 @@ import {
   CellStatus,
 } from '../../../api/deploy'
 import { PreflightReportModal } from './PreflightReportModal'
+import { nowrap } from '../../../utils/text'
 
 // ManualStepBar shows the 5 gated steps with the current one highlighted and a
 // Next button that clears the current gate. Disabled once past the last step.
@@ -248,7 +249,7 @@ export const DeployProgress = (props: DeployProgressProps) => {
       {banner && (
         <CosInlineNotification
           type={banner.type}
-          title={banner.title}
+          title={nowrap(banner.title)}
           isClosable={false}
         >
           {banner.text}

@@ -82,7 +82,11 @@ export const getInspectStatus = async (): Promise<InspectStatus[]> => {
 }
 
 export type ImportRowError = { row: number; message: string }
-export type ImportResult = { created: number; errors: ImportRowError[] }
+// errors is null from a driver older than the #193 follow-up.
+export type ImportResult = {
+  created: number
+  errors?: ImportRowError[] | null
+}
 
 export const importMachines = async (file: File): Promise<ImportResult> => {
   const form = new FormData()
@@ -90,6 +94,27 @@ export const importMachines = async (file: File): Promise<ImportResult> => {
   return (await jsonOrThrow(
     await fetch('/api/v1/machines/import', { method: 'POST', body: form }),
   )) as ImportResult
+}
+
+// importSummary is the result sentence of an import, for the dialog and the
+// pool page.
+export const importSummary = (res: ImportResult): string => {
+  const skipped = res.errors ?? []
+  const parts = [`Imported ${res.created} machine(s).`]
+  if (skipped.length) {
+    parts.push(
+      `${skipped.length} row(s) skipped: ` +
+        skipped.map((e) => `row ${e.row} (${e.message})`).join(', ') +
+        '.',
+    )
+  }
+  if (res.created) {
+    parts.push(
+      'Their hardware is being read in the background.',
+      'A server can be assigned once its status is Ready.',
+    )
+  }
+  return parts.join(' ')
 }
 
 export const importTemplateUrl = '/api/v1/machines/import/template'

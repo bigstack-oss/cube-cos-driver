@@ -47,6 +47,35 @@ const baseInstall = (overrides: Partial<Install>): Install => ({
 })
 
 describe('InstallProgress', () => {
+  it('lists the checks the run skipped', () => {
+    const warnings = [
+      'integrity of cube-portal-x.pigz not checked: no cube-portal-x.pigz.md5 beside it',
+      "support matrix not checked: no support-matrix manifest matches this cluster's version (v9.9.9)",
+    ]
+    render(
+      <InstallProgress
+        clusterId="c1"
+        module="cmp"
+        install={baseInstall({ State: 'done', Warnings: warnings })}
+        onClose={vi.fn()}
+      />,
+    )
+    expect(screen.getByText('Checks skipped')).toBeTruthy()
+    for (const w of warnings) expect(screen.getByText(w)).toBeTruthy()
+  })
+
+  it('shows no warning box for a record without warnings', () => {
+    render(
+      <InstallProgress
+        clusterId="c1"
+        module="cmp"
+        install={baseInstall({ Warnings: null })}
+        onClose={vi.fn()}
+      />,
+    )
+    expect(screen.queryByText('Checks skipped')).toBeNull()
+  })
+
   it('renders the completion card with a clickable portal link', () => {
     const install = baseInstall({
       State: 'done',

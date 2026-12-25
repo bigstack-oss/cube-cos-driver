@@ -191,11 +191,15 @@ waits for **Next**. A failed node is final: fix the cause and deploy the
 cluster again.
 
 **Install disk.** Assigning a server and starting a deploy both refuse an
-install disk that is empty, is not in the server's hardware inventory, or is
-smaller than 32 GiB, and say which node and disk. The 32 GiB is a floor
-against a wrong pick such as a boot module; it is not the size an image
-needs. A deploy that is refused for a disk assigned with an older driver
-needs the server assigned again.
+empty install disk. When the server's inventory names its disks by device
+(`/dev/sda`: it had an Inspect), they also refuse a disk that is not in the
+inventory or is smaller than 32 GiB, and say which node and disk. The 32 GiB
+is a floor against a wrong pick such as a boot module; it is not the size an
+image needs. An inventory with BMC disk names only (a Redfish fetch, no
+Inspect) cannot be matched to a device path, so the disk is accepted
+unchecked; run Inspect to choose and check the disk by device name. The deploy
+plan shows the same problem the start would refuse. A deploy that is refused
+for a disk assigned with an older driver needs the server assigned again.
 
 **Redeploying some nodes** is API only: `POST /api/v1/clusters/{id}/deploy`
 with `hostnames`. When the list leaves out the master, the nodes are not held
