@@ -185,13 +185,30 @@ export const MIN_OS_DISK_BYTES = 32 * 1024 ** 3
 const OS_DEVICE = /^((sd|vd|xvd|hd)[a-z]+|nvme\d+n\d+|mmcblk\d+|md\d+|dm-\d+)$/
 export const isOsDeviceName = (name?: string): boolean => {
   const n = (name ?? '').trim().toLowerCase()
-  return n.startsWith('/dev/') ? n.length > 5 : OS_DEVICE.test(n)
+  return n.startsWith('/dev/') ? n.length > 5 && !/\s/.test(n) : OS_DEVICE.test(n)
 }
 
 // Whether the disk list names disks by device, as an Inspect does. Only then
-// can the driver check the install disk; BMC names cannot be matched to it.
+// can an install disk be picked and checked; a BMC name is not a device.
 export const hasOsDeviceNames = (inv?: HardwareInventory): boolean =>
   (inv?.disks ?? []).some((d) => isOsDeviceName(d.name))
+
+// Disks an install disk can be picked from: eligible and named by device.
+export const pickableOsDisks = (inv?: HardwareInventory): Disk[] =>
+  osEligibleDisks(inv).filter((d) => isOsDeviceName(d.name))
+
+// needsInspect: the hardware is read but no disk has a device name, and no
+// assignment already holds one. The install disk cannot be picked yet.
+export const needsInspect = (m: Machine): boolean =>
+  !!m.inventory &&
+  !hasOsDeviceNames(m.inventory) &&
+  ![...(m.assignments ?? []), ...(m.assignment ? [m.assignment] : [])].some(
+    (a) => isOsDeviceName(a.osDisk),
+  )
+
+// How to run Inspect, as the Hardware page names it.
+export const INSPECT_HOW =
+  'On the Hardware page, tick the server and press Inspect selected.'
 
 // A disk of unknown size passes, as it does in the driver.
 export const isBelowOsDiskMin = (d: Disk): boolean =>
@@ -245,6 +262,16 @@ export const hardwareStatus = (m: Machine): HardwareStatus => {
       label: 'Not read yet',
       kind: 'pending',
       detail: 'Press Fetch to read the hardware.',
+    }
+  }
+  if (needsInspect(m)) {
+    return {
+      ok: false,
+      text: 'Inspect needed before the server can be assigned',
+      label: 'Inspect needed',
+      kind: 'pending',
+      detail:
+        'Tick the server and press Inspect selected before assigning it: the install disk is picked by device name.',
     }
   }
   return { ok: true, text: 'Ready', label: 'Ready', kind: 'ok' }

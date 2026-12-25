@@ -48,6 +48,32 @@ describe('HardwarePage', () => {
     expect(screen.getByText('128 GiB')).toBeTruthy()
   })
 
+  it('says Inspect is needed when the disks are listed by BMC name', async () => {
+    const m = machine()
+    const bmc = machine({
+      id: 'm2',
+      label: 'srv-bmc',
+      inventory: {
+        ...m.inventory!,
+        disks: [{ name: 'Solid State Disk 0:1:0', type: 'SSD', sizeBytes: 480 * 1024 ** 3 }],
+      },
+    })
+    fetchMock.mockImplementation(async (url: string) =>
+      typeof url === 'string' && url.endsWith('/machines/inspect')
+        ? new Response('[]', { status: 200 })
+        : new Response(JSON.stringify([m, bmc]), { status: 200 }),
+    )
+    render(
+      <MemoryRouter>
+        <HardwarePage />
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(screen.getByText('srv-bmc')).toBeTruthy())
+    expect(screen.getAllByText('Inspect needed')).toHaveLength(1)
+    expect(screen.getByText(/press Inspect selected before assigning it/)).toBeTruthy()
+    expect(screen.getAllByText('Ready')).toHaveLength(1)
+  })
+
   it('shows why an imported server is not ready and fetches it', async () => {
     const user = userEvent.setup()
     const imported = machine({ id: 'm2', label: 'imp-1', fetchState: 'idle', inventory: undefined })

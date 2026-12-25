@@ -68,8 +68,8 @@ type Inventory struct {
 type Assignment struct {
 	ClusterID string `json:"clusterId"`
 	Hostname  string `json:"hostname"`
-	// OSDisk is the chosen install target disk (e.g. a disk name from the
-	// fetched inventory); empty until picked in the assignment flow.
+	// OSDisk is the chosen install disk, a device name (/dev/sda) from an
+	// Inspect; empty until picked in the assignment flow.
 	OSDisk string `json:"osDisk,omitempty"`
 }
 
@@ -172,14 +172,24 @@ var osDeviceRe = regexp.MustCompile(`^((sd|vd|xvd|hd)[a-z]+|nvme\d+n\d+|mmcblk\d
 func IsOSDeviceName(name string) bool {
 	n := strings.ToLower(strings.TrimSpace(name))
 	if strings.HasPrefix(n, "/dev/") {
-		return len(n) > len("/dev/")
+		return len(n) > len("/dev/") && !strings.ContainsAny(n, " \t")
 	}
 	return osDeviceRe.MatchString(n)
 }
 
+// OSDevicePath returns a device name as the installer takes it: a bare kernel
+// name (sda) gets /dev/. Anything else is returned trimmed.
+func OSDevicePath(name string) string {
+	n := strings.TrimSpace(name)
+	if osDeviceRe.MatchString(strings.ToLower(n)) {
+		return "/dev/" + n
+	}
+	return n
+}
+
 // hasOSDeviceNames reports whether the disk list names disks by device, as an
 // Inspect boot does. The names decide, not Source: a later Fetch changes
-// Source and can keep or replace the list.
+// Source and keeps such a list.
 func (inv *Inventory) hasOSDeviceNames() bool {
 	for _, d := range inv.Disks {
 		if IsOSDeviceName(d.Name) {
@@ -189,13 +199,16 @@ func (inv *Inventory) hasOSDeviceNames() bool {
 	return false
 }
 
+// ErrNotDeviceName: the install disk is not a device name (a BMC disk name).
+var ErrNotDeviceName = errors.New("not a device name")
+
 // CheckOSDisk reports why osDisk cannot be this machine's install disk: the
-// machine has no inventory or the name is empty; or, when the inventory names
-// its disks by device, the name is not one of them or the disk is smaller
-// than MinOSDiskBytes. An inventory that lists disks by BMC names only, or no
-// disks, cannot be matched to a device path: any name passes. A disk of
-// unknown size passes. The name matches with or without /dev/; a disk the
-// inventory lists without a name matches by its model.
+// machine has no inventory; the name is empty or not a device name; or, when
+// the inventory names its disks by device, the name is not one of them or the
+// disk is smaller than MinOSDiskBytes. An inventory that lists disks by BMC
+// names only, or no disks, cannot be matched to a device path: any device
+// name passes. A disk of unknown size passes. The name matches with or
+// without /dev/.
 func (m Machine) CheckOSDisk(osDisk string) error {
 	if m.Inventory == nil {
 		return fmt.Errorf("server %s has %w — fetch its hardware first", m.Label, ErrNoInventory)
@@ -204,15 +217,16 @@ func (m Machine) CheckOSDisk(osDisk string) error {
 	if want == "" {
 		return fmt.Errorf("no install disk is set for server %s", m.Label)
 	}
+	// The installer ignores anything but a block device.
+	if !IsOSDeviceName(osDisk) {
+		return fmt.Errorf("install disk %q of server %s is %w such as /dev/sda — run Inspect on the server, then assign it again and pick the disk",
+			osDisk, m.Label, ErrNotDeviceName)
+	}
 	if !m.Inventory.hasOSDeviceNames() {
 		return nil
 	}
 	for _, d := range m.Inventory.Disks {
-		name := d.Name
-		if name == "" {
-			name = d.Model
-		}
-		if diskKey(name) != want {
+		if diskKey(d.Name) != want {
 			continue
 		}
 		if d.SizeBytes > 0 && d.SizeBytes < MinOSDiskBytes {

@@ -241,7 +241,11 @@ func (h *deployHandlers) buildNodes(id string) (nodes []orchestrator.Node, rows 
 		row.MACs = macs
 		row.Conflict = h.activeConflict(m, id)
 		if derr := m.CheckOSDisk(osDisk); derr != nil {
-			row.Problem = derr.Error() + " — assign the server again"
+			row.Problem = derr.Error()
+			// This one carries its own advice.
+			if !errors.Is(derr, inventory.ErrNotDeviceName) {
+				row.Problem += " — assign the server again"
+			}
 		}
 		rows = append(rows, row)
 		nodes = append(nodes, orchestrator.Node{
@@ -887,7 +891,8 @@ func (h *deployHandlers) preflightCheckin(w http.ResponseWriter, r *http.Request
 		IsMaster:       host == h.mgr.Master(cid),
 		OptOutRepair:   h.mgr.OptOutRepair(cid),
 		SimulateAirgap: h.mgr.SimulateAirgap(cid),
-		OSDisk:         assn.OSDisk,
+		// The installer takes a block device path only.
+		OSDisk: inventory.OSDevicePath(assn.OSDisk),
 	})
 }
 

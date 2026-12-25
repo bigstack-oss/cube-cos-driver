@@ -147,3 +147,98 @@ func TestFetchStateAndInventory(t *testing.T) {
 		t.Fatalf("inventory not stored: %+v", got)
 	}
 }
+
+func disksOf(t *testing.T, s *Store, id string) []string {
+	t.Helper()
+	m, err := s.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{}
+	for _, d := range m.Inventory.Disks {
+		names = append(names, d.Name)
+	}
+	return names
+}
+
+// A Fetch lists disks by BMC name; it must not replace the device names an
+// Inspect stored, or the install disk can no longer be picked or checked.
+func TestFetchKeepsInspectDiskNames(t *testing.T) {
+	yes := true
+	inspect := Inventory{Source: "inspect", Serial: "SN1", CPUCount: 1, MemoryBytes: 64 << 30,
+		NICs: []NIC{{Name: "eth0", MAC: "aa:01"}},
+		Disks: []Disk{
+			{Name: "/dev/sda", Model: "EXAMPLE SSD 480", SizeBytes: 480103981056, Type: "SSD", Tran: "sas", OSEligible: &yes},
+			{Name: "/dev/sdb", Model: "EXAMPLE HDD 4T", SizeBytes: 4000225165312, Type: "HDD", Tran: "sas", OSEligible: &yes},
+		}}
+	redfish := Inventory{Source: "redfish", Serial: "SN1", CPUCount: 2, MemoryBytes: 128 << 30,
+		NICs:  []NIC{{Name: "NIC.Integrated.1-1", MAC: "aa:01"}, {Name: "NIC.Integrated.1-2", MAC: "aa:02"}},
+		Disks: bmcDisks}
+	bmcNames := []string{"Solid State Disk 0:1:0", "Solid State Disk 0:1:1", "Physical Disk 0:1:3"}
+	devNames := []string{"/dev/sda", "/dev/sdb"}
+	same := func(a, b []string) bool { return strings.Join(a, "|") == strings.Join(b, "|") }
+
+	t.Run("inspect then redfish keeps the device names", func(t *testing.T) {
+		s := newStore(t)
+		m, _ := s.Create(Input{Label: "n", Address: "a"})
+		s.SetInventory(m.ID, inspect)
+		s.SetInventory(m.ID, redfish)
+		got, _ := s.Get(m.ID)
+		if !same(disksOf(t, s, m.ID), devNames) {
+			t.Fatalf("disks = %v, want %v", disksOf(t, s, m.ID), devNames)
+		}
+		d := got.Inventory.Disks[0]
+		if d.SizeBytes != 480103981056 || d.Tran != "sas" || d.OSEligible == nil || !*d.OSEligible {
+			t.Fatalf("Inspect's disk fields lost: %+v", d)
+		}
+		// Everything else is the new fetch.
+		if inv := got.Inventory; inv.Source != "redfish" || inv.CPUCount != 2 || inv.MemoryBytes != 128<<30 || len(inv.NICs) != 2 {
+			t.Fatalf("rest of the inventory not updated: %+v", inv)
+		}
+		if err := got.CheckOSDisk("/dev/sdz"); err == nil {
+			t.Fatal("install disk no longer checked after a fetch")
+		}
+	})
+	t.Run("redfish then inspect replaces", func(t *testing.T) {
+		s := newStore(t)
+		m, _ := s.Create(Input{Label: "n", Address: "a"})
+		s.SetInventory(m.ID, redfish)
+		s.SetInventory(m.ID, inspect)
+		if !same(disksOf(t, s, m.ID), devNames) {
+			t.Fatalf("disks = %v, want %v", disksOf(t, s, m.ID), devNames)
+		}
+	})
+	t.Run("inspect then inspect replaces", func(t *testing.T) {
+		s := newStore(t)
+		m, _ := s.Create(Input{Label: "n", Address: "a"})
+		s.SetInventory(m.ID, inspect)
+		again := inspect
+		again.Disks = []Disk{{Name: "/dev/nvme0n1", SizeBytes: 960 << 30}}
+		s.SetInventory(m.ID, again)
+		if got := disksOf(t, s, m.ID); !same(got, []string{"/dev/nvme0n1"}) {
+			t.Fatalf("disks = %v, want the second Inspect's", got)
+		}
+	})
+	t.Run("redfish then redfish replaces", func(t *testing.T) {
+		s := newStore(t)
+		m, _ := s.Create(Input{Label: "n", Address: "a"})
+		s.SetInventory(m.ID, redfish)
+		again := redfish
+		again.Disks = bmcDisks[:1]
+		s.SetInventory(m.ID, again)
+		if got := disksOf(t, s, m.ID); !same(got, bmcNames[:1]) {
+			t.Fatalf("disks = %v, want %v", got, bmcNames[:1])
+		}
+	})
+	t.Run("empty result keeps", func(t *testing.T) {
+		for _, first := range []Inventory{inspect, redfish} {
+			s := newStore(t)
+			m, _ := s.Create(Input{Label: "n", Address: "a"})
+			s.SetInventory(m.ID, first)
+			s.SetInventory(m.ID, Inventory{Source: "ipmi", Serial: "SN1"})
+			if got := disksOf(t, s, m.ID); len(got) != len(first.Disks) {
+				t.Fatalf("after an empty %s fetch disks = %v", first.Source, got)
+			}
+		}
+	})
+}

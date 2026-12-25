@@ -14,7 +14,7 @@ func TestCheckOSDisk(t *testing.T) {
 		{Model: "RAID virtual disk RAID1", SizeBytes: 446 << 30},
 		{Name: "nosize"},
 	}}}
-	for _, ok := range []string{"/dev/sda", "sda", "SDA", " /dev/sdc ", "RAID virtual disk RAID1", "nosize"} {
+	for _, ok := range []string{"/dev/sda", "sda", "SDA", " /dev/sdc "} {
 		if err := m.CheckOSDisk(ok); err != nil {
 			t.Errorf("CheckOSDisk(%q) = %v, want nil", ok, err)
 		}
@@ -23,6 +23,9 @@ func TestCheckOSDisk(t *testing.T) {
 		"":         "no install disk is set for server srv-1",
 		"sdz":      `install disk "sdz" is not in the inventory of server srv-1`,
 		"/dev/sdb": "smaller than the 32 GiB minimum",
+		// Not device names, although the inventory lists them.
+		"RAID virtual disk RAID1": "is not a device name",
+		"nosize":                  "is not a device name",
 	} {
 		if err := m.CheckOSDisk(disk); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("CheckOSDisk(%q) = %v, want %q", disk, err, want)
@@ -46,9 +49,17 @@ var bmcDisks = []Disk{
 func TestCheckOSDiskAcceptsWhatItCannotMap(t *testing.T) {
 	for _, source := range []string{"redfish", "ipmi"} {
 		m := Machine{Label: "srv-bmc", Inventory: &Inventory{Source: source, Disks: bmcDisks}}
-		for _, disk := range []string{"/dev/sda", "sda", "/dev/nvme0n1", "Solid State Disk 0:1:0", "Physical Disk 9:9:9"} {
+		for _, disk := range []string{"/dev/sda", "sda", "/dev/nvme0n1"} {
 			if err := m.CheckOSDisk(disk); err != nil {
 				t.Errorf("%s inventory, CheckOSDisk(%q) = %v, want nil", source, disk, err)
+			}
+		}
+		// A BMC name is never an install disk: the installer ignores it.
+		for _, disk := range []string{"Solid State Disk 0:1:0", "Physical Disk 9:9:9"} {
+			want := `install disk "` + disk + `" of server srv-bmc is not a device name such as /dev/sda — run Inspect on the server, then assign it again and pick the disk`
+			err := m.CheckOSDisk(disk)
+			if err == nil || err.Error() != want || !errors.Is(err, ErrNotDeviceName) {
+				t.Errorf("%s inventory, CheckOSDisk(%q) = %v, want %q", source, disk, err, want)
 			}
 		}
 		if err := m.CheckOSDisk(" "); err == nil || !strings.Contains(err.Error(), "no install disk is set") {
@@ -79,7 +90,7 @@ func TestCheckOSDiskEnforcedOnDeviceNames(t *testing.T) {
 	for disk, want := range map[string]string{
 		"/dev/sdz":               `install disk "/dev/sdz" is not in the inventory of server srv-insp`,
 		"/dev/sdb":               "is 4.0 GiB, smaller than the 32 GiB minimum",
-		"Solid State Disk 0:1:0": "is not in the inventory of server srv-insp",
+		"Solid State Disk 0:1:0": "is not a device name",
 	} {
 		if err := m.CheckOSDisk(disk); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("CheckOSDisk(%q) = %v, want %q", disk, err, want)
@@ -98,9 +109,25 @@ func TestIsOSDeviceName(t *testing.T) {
 			t.Errorf("IsOSDeviceName(%q) = false", n)
 		}
 	}
-	for _, n := range []string{"", "Solid State Disk 0:1:0", "Physical Disk 0:1:3", "Virtual Disk 0", "dom", "unsized", "RAID virtual disk RAID1", "sd", "nvme0"} {
+	for _, n := range []string{"", "Solid State Disk 0:1:0", "Physical Disk 0:1:3", "Virtual Disk 0", "dom", "unsized", "RAID virtual disk RAID1", "sd", "nvme0", "/dev/", "/dev/Solid State Disk 0:1:0"} {
 		if IsOSDeviceName(n) {
 			t.Errorf("IsOSDeviceName(%q) = true", n)
+		}
+	}
+}
+
+// The installer takes a block device path only: a bare name gets /dev/.
+func TestOSDevicePath(t *testing.T) {
+	for in, want := range map[string]string{
+		"sda":                        "/dev/sda",
+		" nvme0n1 ":                  "/dev/nvme0n1",
+		"/dev/sda":                   "/dev/sda",
+		"/dev/disk/by-id/wwn-0x5000": "/dev/disk/by-id/wwn-0x5000",
+		"":                           "",
+		"Solid State Disk 0:1:0":     "Solid State Disk 0:1:0",
+	} {
+		if got := OSDevicePath(in); got != want {
+			t.Errorf("OSDevicePath(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
   hardwareStatus,
   hasOsDeviceNames,
+  HardwareInventory,
   isBelowOsDiskMin,
   isOsDeviceName,
   Machine,
   MIN_OS_DISK_BYTES,
+  needsInspect,
+  pickableOsDisks,
   unassignableReason,
 } from '../machine'
 
@@ -16,7 +19,19 @@ const base: Machine = {
   hasPassword: true,
   fetchState: 'idle',
 }
-const inventory = { fetchedAt: '', source: 'redfish', serial: 'SN' }
+const inventory: HardwareInventory = {
+  fetchedAt: '',
+  source: 'inspect',
+  serial: 'SN',
+  disks: [{ name: '/dev/sda', sizeBytes: 480 * 1024 ** 3 }],
+}
+// As a Fetch (Redfish) reports it: BMC names only.
+const bmcInventory: HardwareInventory = {
+  fetchedAt: '',
+  source: 'redfish',
+  serial: 'SN',
+  disks: [{ name: 'Solid State Disk 0:1:0', sizeBytes: 480 * 1024 ** 3 }],
+}
 
 describe('hardwareStatus', () => {
   it('says an imported server with no inventory needs Fetch', () => {
@@ -64,6 +79,57 @@ describe('hardwareStatus', () => {
   })
 })
 
+describe('Inspect needed', () => {
+  const ok = { ...base, fetchState: 'ok' as const }
+  const assigned = (osDisk: string) => [{ clusterId: 'c1', hostname: 'cube-1', osDisk }]
+
+  it('says so when no disk has a device name', () => {
+    for (const inv of [bmcInventory, { ...bmcInventory, disks: [] }]) {
+      const m = { ...ok, inventory: inv }
+      expect(needsInspect(m)).toBe(true)
+      expect(hardwareStatus(m)).toMatchObject({
+        ok: false,
+        label: 'Inspect needed',
+        kind: 'pending',
+        text: 'Inspect needed before the server can be assigned',
+      })
+      expect(hardwareStatus(m).detail).toMatch(/press Inspect selected before assigning/)
+      // Still selectable: the assign dialog explains at its disk step.
+      expect(unassignableReason(m)).toBeUndefined()
+    }
+  })
+
+  it('is ready once an Inspect named the disks', () => {
+    expect(needsInspect({ ...ok, inventory })).toBe(false)
+  })
+
+  it('is ready with a stored device path, not with a stored BMC name', () => {
+    const kept = { ...ok, inventory: bmcInventory, assignments: assigned('/dev/sda') }
+    expect(hardwareStatus(kept)).toMatchObject({ ok: true, label: 'Ready' })
+    const bad = { ...ok, inventory: bmcInventory, assignments: assigned('Solid State Disk 0:1:0') }
+    expect(hardwareStatus(bad).label).toBe('Inspect needed')
+  })
+
+  it('comes after an unreadable password and a failed fetch', () => {
+    const m = { ...ok, inventory: bmcInventory }
+    expect(hardwareStatus({ ...m, passwordUnreadable: true }).label).toBe('Password unreadable')
+    expect(hardwareStatus({ ...m, fetchState: 'error' }).label).toBe('Fetch failed')
+  })
+
+  it('picks from eligible device-named disks only', () => {
+    const inv: HardwareInventory = {
+      ...inventory,
+      disks: [
+        { name: '/dev/sda', sizeBytes: 1 },
+        { name: 'sdb', sizeBytes: 1, osEligible: false },
+        { name: 'Virtual Disk 0', sizeBytes: 1, osEligible: true },
+      ],
+    }
+    expect(pickableOsDisks(inv).map((d) => d.name)).toEqual(['/dev/sda'])
+    expect(pickableOsDisks(bmcInventory)).toEqual([])
+  })
+})
+
 describe('isBelowOsDiskMin', () => {
   it('flags a sized disk under 32 GiB and passes an unsized one', () => {
     expect(MIN_OS_DISK_BYTES).toBe(32 * 1024 ** 3)
@@ -76,7 +142,8 @@ describe('isBelowOsDiskMin', () => {
 describe('hasOsDeviceNames', () => {
   it('tells an Inspect disk list from a BMC one', () => {
     for (const n of ['/dev/sda', 'sda', 'nvme0n1', 'vdb', 'md126']) expect(isOsDeviceName(n)).toBe(true)
-    for (const n of ['', 'Solid State Disk 0:1:0', 'Virtual Disk 0', 'dom']) expect(isOsDeviceName(n)).toBe(false)
+    for (const n of ['', 'Solid State Disk 0:1:0', 'Virtual Disk 0', 'dom', '/dev/Solid State Disk 0:1:0'])
+      expect(isOsDeviceName(n)).toBe(false)
     const inv = (names: string[]) => ({ fetchedAt: '', source: 'x', disks: names.map((name) => ({ name })) })
     expect(hasOsDeviceNames(inv(['/dev/sda', '/dev/sdb']))).toBe(true)
     expect(hasOsDeviceNames(inv(['Solid State Disk 0:1:0', 'Physical Disk 0:1:3']))).toBe(false)

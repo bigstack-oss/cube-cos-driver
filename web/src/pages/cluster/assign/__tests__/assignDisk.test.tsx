@@ -67,26 +67,80 @@ describe('AssignServerFlow install disk', () => {
     expect(screen.getByRole('button', { name: 'Assign' })).toBeTruthy()
   })
 
-  // A Redfish inventory with no Inspect: the driver cannot map these names to
-  // a device path, so nothing is disabled and the page says what will happen.
-  it('does not apply the minimum to disks listed by BMC name', async () => {
+  const bmcMachine = (osDisk?: string): Machine => ({
+    ...machine,
+    assignment: osDisk ? { clusterId: 'c1', hostname: 'cube-1', osDisk } : undefined,
+    inventory: {
+      ...machine.inventory!,
+      source: 'redfish',
+      disks: [
+        { name: 'Solid State Disk 0:1:0', type: 'SSD', sizeBytes: 480 * GiB },
+        { name: 'Physical Disk 0:1:3', type: 'HDD', sizeBytes: 4000 * GiB },
+      ],
+    },
+  })
+
+  // A Redfish inventory with no Inspect: the installer ignores a BMC disk
+  // name, so none can be picked and the wizard cannot go on.
+  it('offers no disk when they are listed by BMC name', async () => {
     const user = userEvent.setup()
-    const bmc: Machine = {
+    open(vi.fn(), bmcMachine())
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    expect(screen.getByText('Inspect needed to pick the install disk')).toBeTruthy()
+    expect(
+      screen.getByText(
+        /can be picked only after Inspect has read this server's device names.*On the Hardware page, tick the server and press Inspect selected\./,
+      ),
+    ).toBeTruthy()
+    expect(screen.queryByText(/first eligible local disk/)).toBeNull()
+    expect(screen.queryAllByRole('radio')).toHaveLength(0)
+    // The BMC's disks are shown as information.
+    expect(screen.getByText('Solid State Disk 0:1:0 · SSD · 480 GiB')).toBeTruthy()
+    expect(screen.getByText('Physical Disk 0:1:3 · HDD · 3.9 TiB')).toBeTruthy()
+    expect(screen.queryByText(/Current install disk/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Next' }).hasAttribute('disabled')).toBe(true)
+  })
+
+  it('does not keep a BMC name stored as the install disk', async () => {
+    const user = userEvent.setup()
+    open(vi.fn(), bmcMachine('Solid State Disk 0:1:0'))
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    expect(screen.queryByText(/Current install disk/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Next' }).hasAttribute('disabled')).toBe(true)
+  })
+
+  it('keeps a stored device path when the disks are listed by BMC name', async () => {
+    const user = userEvent.setup()
+    const onFinish = vi.fn().mockResolvedValue(undefined)
+    open(onFinish, bmcMachine('/dev/sda'))
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    expect(screen.getByText('Inspect needed to pick the install disk')).toBeTruthy()
+    expect(screen.getByText('Current install disk: /dev/sda. It is kept.')).toBeTruthy()
+    expect(screen.queryAllByRole('radio')).toHaveLength(0)
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await user.click(screen.getByRole('button', { name: 'Assign' }))
+    await waitFor(() =>
+      expect(onFinish).toHaveBeenCalledWith(
+        expect.objectContaining({ machineId: 'm1', osDisk: '/dev/sda' }),
+      ),
+    )
+  })
+
+  it('offers only device-named disks after an Inspect', async () => {
+    const user = userEvent.setup()
+    const mixed: Machine = {
       ...machine,
       inventory: {
         ...machine.inventory!,
-        source: 'redfish',
         disks: [
-          { name: 'Solid State Disk 0:1:0', sizeBytes: 4 * GiB },
-          { name: 'Physical Disk 0:1:3', sizeBytes: 4000 * GiB },
+          { name: '/dev/sdb', sizeBytes: 480 * GiB, osEligible: true },
+          { name: 'Virtual Disk 0', sizeBytes: 446 * GiB, osEligible: true },
         ],
       },
     }
-    open(vi.fn(), bmc)
+    open(vi.fn(), mixed)
     await user.click(screen.getByRole('button', { name: 'Next' }))
-    expect(screen.getByText('Disks listed by BMC name')).toBeTruthy()
-    expect(screen.getByText(/installs on the first eligible local disk/)).toBeTruthy()
-    expect(screen.queryByText(/Too small/)).toBeNull()
-    expect(screen.getAllByRole('radio').every((r) => !r.hasAttribute('disabled'))).toBe(true)
+    expect(screen.getAllByRole('radio')).toHaveLength(1)
+    expect(screen.queryByText(/Inspect needed/)).toBeNull()
   })
 })

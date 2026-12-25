@@ -190,14 +190,19 @@ variable for unusually slow hardware. A manual deploy is not timed while it
 waits for **Next**. A failed node is final: fix the cause and deploy the
 cluster again.
 
-**Install disk.** Assigning a server and starting a deploy both refuse an
-empty install disk. When the server's inventory names its disks by device
-(`/dev/sda`: it had an Inspect), they also refuse a disk that is not in the
-inventory or is smaller than 32 GiB, and say which node and disk. The 32 GiB
-is a floor against a wrong pick such as a boot module; it is not the size an
-image needs. An inventory with BMC disk names only (a Redfish fetch, no
-Inspect) cannot be matched to a device path, so the disk is accepted
-unchecked; run Inspect to choose and check the disk by device name. The deploy
+**Install disk.** The install disk is picked from the device names an
+**Inspect** reads (`/dev/sda`). The installer ignores any other name, so
+assigning a server and starting a deploy both refuse an empty install disk
+and one that is not a device name, such as the BMC's `Solid State Disk
+0:1:0`, and say which node, server and disk. When the server's inventory
+names its disks by device (it had an Inspect), they also refuse a disk that
+is not in the inventory or is smaller than 32 GiB. The 32 GiB is a floor
+against a wrong pick such as a boot module; it is not the size an image
+needs. For a server that only had a Fetch, the Hardware page shows `Inspect
+needed` and the assign dialog lists the BMC's disks without offering one:
+tick the server on the Hardware page and press **Inspect selected**, then
+assign it. A device path stored earlier for such a server is kept and
+accepted unchecked, since it cannot be matched to a BMC disk name. The deploy
 plan shows the same problem the start would refuse. A deploy that is refused
 for a disk assigned with an older driver needs the server assigned again.
 
@@ -216,7 +221,9 @@ The **Hardware** page (left nav) maintains a global pool of machines keyed by
 their BMC (IPMI/Redfish). Add a machine with its BMC address / username /
 password; the driver contacts the BMC and reads the hardware facts (CPU,
 memory, NICs, disks, PCIe cards, serial) — Redfish first, IPMI FRU fallback —
-before it saves. **Fetch** on a row reads them again. **Import from file**
+before it saves. **Fetch** on a row reads them again; it keeps the disk list
+of an earlier Inspect, because the BMC lists disks by its own names and the
+install disk is picked by device name. **Import from file**
 stores the rows without contacting the BMCs and then reads each server's
 hardware in the background; the **Status** column shows `Reading hardware…`,
 then `Ready`, or the reason the fetch failed. A server can be assigned to a

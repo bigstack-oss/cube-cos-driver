@@ -61,7 +61,7 @@ func gib(n int64) int64 { return n << 30 }
 func diskServer(t *testing.T) (*httptest.Server, inventory.Machine) {
 	t.Helper()
 	srv := newTestServerCfg(t, Config{Discoverer: fakeDiscoverer{inv: inventory.Inventory{Serial: "SN", Disks: []inventory.Disk{
-		{Name: "dom", SizeBytes: gib(4)},
+		{Name: "/dev/sdb", SizeBytes: gib(4)},
 		{Name: "sda", SizeBytes: gib(480)},
 		{Name: "/dev/nvme0n1", SizeBytes: gib(960)},
 		{Name: "Virtual Disk 0", Model: "RAID virtual disk RAID1", SizeBytes: gib(446)},
@@ -83,17 +83,19 @@ func assignDisk(t *testing.T, srv *httptest.Server, id, disk string) (int, strin
 func TestAssignRefusesBadInstallDisk(t *testing.T) {
 	srv, m := diskServer(t)
 	for disk, want := range map[string]string{
-		"":             "no install disk is set",
-		"/dev/nosuch":  "is not in the inventory",
-		"dom":          "smaller than the 32 GiB minimum",
-		"Virtual Disk": "is not in the inventory",
+		"":            "no install disk is set",
+		"/dev/nosuch": "is not in the inventory",
+		"/dev/sdb":    "smaller than the 32 GiB minimum",
+		// Listed, but not names the installer can use.
+		"Virtual Disk 0": "is not a device name such as /dev/sda — run Inspect on the server",
+		"unsized":        "is not a device name such as /dev/sda — run Inspect on the server",
 	} {
 		code, body := assignDisk(t, srv, m.ID, disk)
 		if code != 400 || !strings.Contains(body, want) || !strings.Contains(body, "node cube-1") || !strings.Contains(body, "srv-1") {
 			t.Fatalf("assign osDisk=%q = %d %s, want 400 %q naming node and server", disk, code, body, want)
 		}
 	}
-	for _, disk := range []string{"sda", "/dev/sda", "nvme0n1", "/dev/nvme0n1", "Virtual Disk 0", "unsized"} {
+	for _, disk := range []string{"sda", "/dev/sda", "nvme0n1", "/dev/nvme0n1"} {
 		if code, body := assignDisk(t, srv, m.ID, disk); code != 200 {
 			t.Fatalf("assign osDisk=%q = %d %s, want 200", disk, code, body)
 		}
@@ -241,7 +243,8 @@ func planProblems(t *testing.T, url string) map[string]string {
 }
 
 // deployDataWithDisks is the deploy fixture with cube-2's disk list and
-// install disk replaced.
+// install disk replaced. The record is rewritten on disk: SetInventory keeps
+// a device-named list when the new one has BMC names.
 func deployDataWithDisks(t *testing.T, disks []inventory.Disk, osDisk string) (dir, keyFile string) {
 	t.Helper()
 	dir, keyFile = deployData(t)
@@ -252,14 +255,45 @@ func deployDataWithDisks(t *testing.T, disks []inventory.Disk, osDisk string) (d
 		if m.Label != "cube-2" {
 			continue
 		}
-		if err := inv.SetInventory(m.ID, inventory.Inventory{Source: "test", Disks: disks}); err != nil {
+		if _, err := inv.Assign(m.ID, depClusterID, "cube-2", osDisk); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := inv.Assign(m.ID, depClusterID, "cube-2", osDisk); err != nil {
+		path := filepath.Join(dir, "machines", m.ID+".json")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec map[string]any
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			t.Fatal(err)
+		}
+		rec["inventory"].(map[string]any)["disks"] = disks
+		raw, _ = json.Marshal(rec)
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	return dir, keyFile
+}
+
+// checkinOSDisk is the install disk the installer's check-in is answered with.
+func checkinOSDisk(t *testing.T, url, host string) string {
+	t.Helper()
+	macs := map[string]string{"cube-1": macFor(0), "cube-2": macFor(1), "cube-3": macFor(2)}
+	resp := do(t, "POST", url+"/api/v1/agents/preflight/checkin", []byte(`{"macs":["`+macs[host]+`"],"serial":"S"}`))
+	defer resp.Body.Close()
+	var pc struct {
+		Appointed bool   `json:"appointed"`
+		Hostname  string `json:"hostname"`
+		OSDisk    string `json:"osDisk"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&pc); err != nil {
+		t.Fatal(err)
+	}
+	if !pc.Appointed || pc.Hostname != host {
+		t.Fatalf("check-in for %s = %+v", host, pc)
+	}
+	return pc.OSDisk
 }
 
 // The plan reports what the start refuses, in the same words, and the refusal
@@ -267,8 +301,9 @@ func deployDataWithDisks(t *testing.T, disks []inventory.Disk, osDisk string) (d
 func TestPlanAndStartAgreeOnInstallDisk(t *testing.T) {
 	inspect := []inventory.Disk{{Name: "/dev/sda", SizeBytes: gib(447)}, {Name: "/dev/sdb", SizeBytes: gib(4)}}
 	for osDisk, want := range map[string]string{
-		"/dev/sdz": `install disk "/dev/sdz" is not in the inventory of server cube-2 — assign the server again`,
-		"/dev/sdb": `install disk "/dev/sdb" of server cube-2 is 4.0 GiB, smaller than the 32 GiB minimum — assign the server again`,
+		"Solid State Disk 0:1:0": `install disk "Solid State Disk 0:1:0" of server cube-2 is not a device name such as /dev/sda — run Inspect on the server, then assign it again and pick the disk`,
+		"/dev/sdz":               `install disk "/dev/sdz" is not in the inventory of server cube-2 — assign the server again`,
+		"/dev/sdb":               `install disk "/dev/sdb" of server cube-2 is 4.0 GiB, smaller than the 32 GiB minimum — assign the server again`,
 	} {
 		dir, keyFile := deployDataWithDisks(t, inspect, osDisk)
 		logs := captureStdLog(t)
@@ -311,6 +346,48 @@ func TestDeployAcceptsDevicePathOnBMCNamedInventory(t *testing.T) {
 	}
 }
 
+// A BMC disk name stored as the install disk (picked before the UI stopped
+// offering it) is a plan problem and a refused start: the installer would
+// ignore it and install on a disk of its own choosing.
+func TestDeployRefusesBMCNamedInstallDisk(t *testing.T) {
+	bmc := []inventory.Disk{
+		{Name: "Solid State Disk 0:1:0", SizeBytes: 480103981056},
+		{Name: "Physical Disk 0:1:3", SizeBytes: 4000225165312},
+	}
+	want := `install disk "Solid State Disk 0:1:0" of server cube-2 is not a device name such as /dev/sda — run Inspect on the server, then assign it again and pick the disk`
+	dir, keyFile := deployDataWithDisks(t, bmc, "Solid State Disk 0:1:0")
+	fake := orchestrator.NewFakeExecutor()
+	srv := newTestServerCfg(t, Config{DataDir: dir, SecretKeyFile: keyFile, DeployExecutor: fake,
+		DeployConfig: orchestrator.Config{PollInterval: time.Millisecond, StageTimeout: 2 * time.Second}})
+	if p := planProblems(t, srv.URL); p["cube-2"] != want {
+		t.Fatalf("plan problem = %q, want %q", p["cube-2"], want)
+	}
+	code, body := startDeploy(t, srv.URL)
+	if code != 400 || !strings.Contains(body, "deploy refused: node cube-2: ") || !strings.Contains(body, strings.ReplaceAll(want, `"`, `\"`)) {
+		t.Fatalf("start = %d %s, want 400 with the plan's problem", code, body)
+	}
+	if len(fake.BootCalls()) != 0 {
+		t.Fatal("a BMC was touched")
+	}
+}
+
+// The installer honours a block device path only: a bare name stored as the
+// install disk reaches it with /dev/.
+func TestPreflightCheckinGivesDevicePath(t *testing.T) {
+	for stored, want := range map[string]string{"sda": "/dev/sda", "/dev/nvme0n1": "/dev/nvme0n1"} {
+		bmc := []inventory.Disk{{Name: "Solid State Disk 0:1:0", SizeBytes: 480103981056}}
+		dir, keyFile := deployDataWithDisks(t, bmc, stored)
+		srv := newTestServerCfg(t, Config{DataDir: dir, SecretKeyFile: keyFile, DeployExecutor: orchestrator.NewFakeExecutor(),
+			DeployConfig: orchestrator.Config{PollInterval: time.Millisecond, StageTimeout: 2 * time.Second}})
+		if code, body := startDeploy(t, srv.URL); code != 202 {
+			t.Fatalf("start = %d %s, want 202", code, body)
+		}
+		if got := checkinOSDisk(t, srv.URL, "cube-2"); got != want {
+			t.Fatalf("stored %q: check-in osDisk = %q, want %q", stored, got, want)
+		}
+	}
+}
+
 // The assignment route follows the same rule.
 func TestAssignAcceptsDevicePathOnBMCNamedInventory(t *testing.T) {
 	srv := newTestServerCfg(t, Config{Discoverer: fakeDiscoverer{inv: inventory.Inventory{Serial: "SN", Source: "redfish", Disks: []inventory.Disk{
@@ -324,6 +401,13 @@ func TestAssignAcceptsDevicePathOnBMCNamedInventory(t *testing.T) {
 	}
 	if code, body := assignDisk(t, srv, m.ID, ""); code != 400 || !strings.Contains(body, "no install disk is set") {
 		t.Fatalf("assign empty = %d %s, want 400", code, body)
+	}
+	// The BMC's own name for the disk is refused, naming node, server and value.
+	code, body := assignDisk(t, srv, m.ID, "Solid State Disk 0:1:0")
+	for _, want := range []string{"node cube-1", "server srv-1", `Solid State Disk 0:1:0`, "run Inspect on the server, then assign it again and pick the disk"} {
+		if code != 400 || !strings.Contains(body, want) {
+			t.Fatalf("assign a BMC name = %d %s, want 400 with %q", code, body, want)
+		}
 	}
 }
 

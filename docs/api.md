@@ -103,6 +103,12 @@ the flag.
 NICs may also carry `pciAddr`, `pciVendor` and `carrier`; disks `tran` and
 `osEligible`.
 
+A result replaces the stored inventory; a field the result leaves empty keeps
+its stored value. The disk list is also kept when the stored one names disks
+by device (an Inspect) and the result lists them by BMC names (a fetch): the
+install disk is picked by device name. Only another Inspect replaces such a
+list.
+
 | Route | Result |
 |---|---|
 | `GET /api/v1/machines` | `200`, list of machines. |
@@ -156,20 +162,24 @@ not checked against stored clusters.
 - the machine has no inventory yet (`... has no hardware inventory — fetch its
   hardware first`): its installer's check-in could never be matched;
 - `osDisk` is empty;
+- `osDisk` is not a device name: a path under `/dev/` or a kernel name such
+  as `sda` or `nvme0n1`. A BMC disk name (`Physical Disk 0:1:3`) is refused
+  with `install disk "<osDisk>" of server <label> is not a device name such
+  as /dev/sda — run Inspect on the server, then assign it again and pick the
+  disk`: the installer would ignore it and install on the first eligible
+  local disk;
 - the inventory names its disks by device (`/dev/sda`, `nvme0n1`: an Inspect
   inventory) and `osDisk` is not one of them. Names match with or without
-  `/dev/` and without regard to case; a RAID virtual disk is named as the
-  inventory lists it;
+  `/dev/` and without regard to case;
 - that disk is smaller than 32 GiB. This is a floor against a wrong pick, not
   the size an image needs; a disk of unknown size passes.
 
-An inventory that lists disks by BMC names only (`Physical Disk 0:1:3`: a
-Redfish fetch with no Inspect), or lists no disks, cannot be matched to a
-device path. Any non-empty `osDisk` is then accepted and neither check is
-made. The disk list decides, not `inventory.source`: a later fetch changes
-`source`. The installer uses `osDisk` only when it is a block device path
-such as `/dev/sda`; any other value is ignored and the installer picks the
-first eligible local disk.
+An inventory that lists disks by BMC names only (a Redfish fetch with no
+Inspect), or lists no disks, cannot be matched to a device path. Any device
+name is then accepted and the last two checks are not made. The disk list
+decides, not `inventory.source`: a later fetch changes `source`. `osDisk` is
+stored as given; the installer's check-in is answered with the device path
+(`sda` becomes `/dev/sda`), the only form the installer uses.
 
 ### `POST /api/v1/machines/import`
 

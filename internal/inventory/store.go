@@ -414,12 +414,14 @@ func (s *Store) SetInventory(id string, inv Inventory) error {
 
 // mergeInventory returns next with any empty rich field filled from prev, so a
 // downgraded (IPMI-fallback) fetch never clobbers Redfish-discovered hardware.
-// A successful re-fetch that DOES carry these fields still overwrites them.
+// A successful re-fetch that DOES carry these fields still overwrites them,
+// except the disk list: device names from an Inspect are not replaced by the
+// BMC names of a Fetch, which no install disk can be picked or checked by.
 func mergeInventory(next, prev Inventory) Inventory {
 	if len(next.NICs) == 0 {
 		next.NICs = prev.NICs
 	}
-	if len(next.Disks) == 0 {
+	if len(next.Disks) == 0 || (prev.hasOSDeviceNames() && !next.hasOSDeviceNames()) {
 		next.Disks = prev.Disks
 	}
 	if len(next.Cards) == 0 {

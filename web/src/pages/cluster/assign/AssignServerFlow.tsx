@@ -9,11 +9,14 @@ import {
   Disk,
   formatBytes,
   hasOsDeviceNames,
+  INSPECT_HOW,
   isBelowOsDiskMin,
+  isOsDeviceName,
   Machine,
   MIN_OS_DISK_BYTES,
   NIC,
   osEligibleDisks,
+  pickableOsDisks,
   unassignableReason,
 } from '../../../model/machine'
 import { NodeConfig } from '../../../model/types'
@@ -72,9 +75,12 @@ export const AssignServerFlow = (props: AssignServerFlowProps) => {
   const [busy, setBusy] = useState(false)
 
   const machine = machines.find((m) => m.id === machineId)
-  // The 32 GiB floor applies only to disks named by device, as in the driver.
+  // Only a disk named by device (an Inspect) can be picked: the installer
+  // ignores a BMC disk name.
   const deviceNamed = hasOsDeviceNames(machine?.inventory)
-  const tooSmallDisk = (d: Disk) => deviceNamed && isBelowOsDiskMin(d)
+  const pickable = pickableOsDisks(machine?.inventory)
+  const diskLine = (d: Disk) =>
+    `${d.name || d.model || 'disk'}${d.type ? ` · ${d.type}` : ''}${d.sizeBytes ? ` · ${formatBytes(d.sizeBytes)}` : ''}`
 
   useEffect(() => {
     if (!isOpen) return
@@ -89,13 +95,13 @@ export const AssignServerFlow = (props: AssignServerFlowProps) => {
       return
     }
     setPorts(cosNics(machine.inventory.nics))
-    // Default to the assigned disk, else the first OS-eligible (local physical)
-    // disk of at least the minimum size — never a SAN LUN or virtual media.
+    // Default to the assigned disk when it is a device name, else the first
+    // pickable disk of at least the minimum size.
+    const stored = machine.assignment?.osDisk
     setOsDisk(
-      machine.assignment?.osDisk ??
-        osEligibleDisks(machine.inventory).find(
-          (d) => !(hasOsDeviceNames(machine.inventory) && isBelowOsDiskMin(d)),
-        )?.name ??
+      (isOsDeviceName(stored) ? stored : undefined) ??
+        pickableOsDisks(machine.inventory).find((d) => !isBelowOsDiskMin(d))
+          ?.name ??
         '',
     )
     setRefusal('')
@@ -151,19 +157,17 @@ export const AssignServerFlow = (props: AssignServerFlowProps) => {
     },
     {
       label: 'OS disk',
-      // A too-small disk kept from an older assignment cannot go on.
+      // Not without a device name; a too-small disk kept from an older
+      // assignment cannot go on either.
       canNext:
-        osDisk !== '' &&
-        !osEligibleDisks(machine?.inventory).some(
-          (d, i) =>
-            (d.name || d.model || `disk-${i}`) === osDisk && tooSmallDisk(d),
-        ),
+        isOsDeviceName(osDisk) &&
+        !pickable.some((d) => d.name === osDisk && isBelowOsDiskMin(d)),
       content: (
         <div className="flex flex-col gap-y-2">
           <span className="primary-body3 font-semibold">
             CubeCOS install disk
           </span>
-          {deviceNamed || osEligibleDisks(machine?.inventory).length === 0 ? (
+          {deviceNamed ? (
             <p className="secondary-body5 text-functional-text-light">
               {`The install disk must be at least ${formatBytes(MIN_OS_DISK_BYTES)}.`}
             </p>
@@ -171,33 +175,60 @@ export const AssignServerFlow = (props: AssignServerFlowProps) => {
             <CosInlineNotification
               type="warning"
               isClosable={false}
-              title={nowrap('Disks listed by BMC name')}
+              title={nowrap('Inspect needed to pick the install disk')}
             >
-              The installer cannot use a BMC disk name. It installs on the
-              first eligible local disk, whichever disk is picked here. Run
-              Inspect on the Hardware page to choose the disk by device name.
+              {`The install disk can be picked only after Inspect has read this server's device names (such as /dev/sda). ${INSPECT_HOW} Then assign the server again.`}
             </CosInlineNotification>
           )}
           {(() => {
             const eligible = osEligibleDisks(machine?.inventory)
             const total = machine?.inventory?.disks?.length ?? 0
-            const excluded = total - eligible.length
-            if (eligible.length === 0) {
-              return (
-                <p className="secondary-body4 text-functional-text-light">
-                  No local install disks discovered
-                  {total > 0
-                    ? ` (${total} SAN/virtual/RAID-member device(s) excluded — not valid OS targets)`
-                    : ''}
-                  .
+            const current = osDisk !== '' &&
+              !pickable.some((d) => d.name === osDisk) && (
+                <p className="secondary-body5 text-functional-text-light">
+                  {`Current install disk: ${osDisk}. It is kept${deviceNamed ? ' unless another disk is picked' : ''}.`}
                 </p>
+              )
+            if (!deviceNamed) {
+              // Information only: nothing here can be picked.
+              return (
+                <>
+                  {eligible.length > 0 && (
+                    <>
+                      <span className="secondary-body5 text-functional-text-light">
+                        Disks as the BMC lists them (cannot be picked):
+                      </span>
+                      <ul className="primary-body4 list-inside list-disc text-functional-disable-text">
+                        {eligible.map((d, i) => (
+                          <li key={i}>{diskLine(d)}</li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  {current}
+                </>
+              )
+            }
+            const excluded = total - pickable.length
+            if (pickable.length === 0) {
+              return (
+                <>
+                  <p className="secondary-body4 text-functional-text-light">
+                    No local install disks discovered
+                    {total > 0
+                      ? ` (${total} SAN/virtual/RAID-member device(s) excluded — not valid OS targets)`
+                      : ''}
+                    .
+                  </p>
+                  {current}
+                </>
               )
             }
             return (
               <>
-                {eligible.map((d, i) => {
-                  const name = d.name || d.model || `disk-${i}`
-                  const tooSmall = tooSmallDisk(d)
+                {pickable.map((d, i) => {
+                  const name = d.name ?? ''
+                  const tooSmall = isBelowOsDiskMin(d)
                   return (
                     <label
                       key={i}
@@ -213,7 +244,7 @@ export const AssignServerFlow = (props: AssignServerFlowProps) => {
                           setRefusal('')
                         }}
                       />
-                      {`${name}${d.type ? ` · ${d.type}` : ''}${d.sizeBytes ? ` · ${formatBytes(d.sizeBytes)}` : ''}`}
+                      {diskLine(d)}
                       {tooSmall && (
                         <span className="secondary-body5 text-functional-text-light">
                           {`Too small: below the ${formatBytes(MIN_OS_DISK_BYTES)} minimum`}
@@ -222,14 +253,7 @@ export const AssignServerFlow = (props: AssignServerFlowProps) => {
                     </label>
                   )
                 })}
-                {osDisk !== '' &&
-                  !eligible.some(
-                    (d, i) => (d.name || d.model || `disk-${i}`) === osDisk,
-                  ) && (
-                    <p className="secondary-body5 text-functional-text-light">
-                      {`Current install disk: ${osDisk}. It is kept unless another disk is picked.`}
-                    </p>
-                  )}
+                {current}
                 {excluded > 0 && (
                   <p className="secondary-body5 text-functional-text-light">
                     {excluded} SAN / virtual / RAID-member device(s) hidden — only OS-visible local
