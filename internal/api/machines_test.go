@@ -167,7 +167,8 @@ type discoveryError string
 func (e discoveryError) Error() string { return string(e) }
 
 func TestMachineAssignment(t *testing.T) {
-	srv := newTestServerCfg(t, Config{DataDir: t.TempDir()})
+	srv := newTestServerCfg(t, Config{DataDir: t.TempDir(),
+		Discoverer: fakeDiscoverer{inv: inventory.Inventory{Serial: "SN", Disks: []inventory.Disk{{Name: "sda"}}}}})
 	create := func(label string) inventory.Machine {
 		resp := do(t, "POST", srv.URL+"/api/v1/machines", []byte(`{"label":"`+label+`","bmc":{"address":"1.1.1.1"}}`))
 		m := decodeMachine(t, resp.Body)
@@ -178,7 +179,7 @@ func TestMachineAssignment(t *testing.T) {
 	b := create("b")
 
 	// Assign a → cluster/node-1
-	resp := do(t, "PUT", srv.URL+"/api/v1/machines/"+a.ID+"/assignment", []byte(`{"clusterId":"cl1","hostname":"node-1"}`))
+	resp := do(t, "PUT", srv.URL+"/api/v1/machines/"+a.ID+"/assignment", []byte(`{"clusterId":"cl1","hostname":"node-1","osDisk":"sda"}`))
 	if resp.StatusCode != 200 {
 		t.Fatalf("assign = %d", resp.StatusCode)
 	}
@@ -189,7 +190,7 @@ func TestMachineAssignment(t *testing.T) {
 	}
 
 	// Assign b → same node moves it off a.
-	do(t, "PUT", srv.URL+"/api/v1/machines/"+b.ID+"/assignment", []byte(`{"clusterId":"cl1","hostname":"node-1"}`)).Body.Close()
+	do(t, "PUT", srv.URL+"/api/v1/machines/"+b.ID+"/assignment", []byte(`{"clusterId":"cl1","hostname":"node-1","osDisk":"sda"}`)).Body.Close()
 	resp = do(t, "GET", srv.URL+"/api/v1/machines/"+a.ID, nil)
 	ga := decodeMachine(t, resp.Body)
 	resp.Body.Close()

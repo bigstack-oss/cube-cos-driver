@@ -155,6 +155,8 @@ export type Machine = {
   label: string
   bmc: { address: string; username: string }
   hasPassword: boolean
+  // A password is stored but the driver's key cannot decrypt it.
+  passwordUnreadable?: boolean
   inventory?: HardwareInventory
   fetchState: FetchState
   fetchError?: string
@@ -172,4 +174,37 @@ export const formatBytes = (bytes?: number): string => {
   const gib = bytes / 1024 ** 3
   if (gib >= 1024) return `${(gib / 1024).toFixed(1)} TiB`
   return `${gib.toFixed(gib < 10 ? 1 : 0)} GiB`
+}
+
+// hardwareStatus is the pool-page status of a machine: whether its hardware
+// has been read and its stored password is usable. ok=false carries the reason
+// the operator has to act on.
+export const hardwareStatus = (m: Machine): { ok: boolean; text: string } => {
+  if (m.passwordUnreadable) {
+    return {
+      ok: false,
+      text: 'BMC password unreadable — edit the server and enter it again',
+    }
+  }
+  if (m.fetchState === 'fetching') {
+    return { ok: false, text: 'Reading hardware…' }
+  }
+  if (m.fetchState === 'error') {
+    return {
+      ok: false,
+      text: `Hardware fetch failed${m.fetchError ? `: ${m.fetchError}` : ''} — press Fetch to retry`,
+    }
+  }
+  if (!m.inventory || m.fetchState !== 'ok') {
+    return { ok: false, text: 'Hardware not read yet — press Fetch' }
+  }
+  return { ok: true, text: 'Ready' }
+}
+
+// unassignableReason says why a machine cannot be picked for a node; undefined
+// when it can. A machine needs an inventory: the installer's check-in is
+// matched by its serial and MACs.
+export const unassignableReason = (m: Machine): string | undefined => {
+  if (m.inventory && m.fetchState === 'ok') return undefined
+  return hardwareStatus(m).text
 }

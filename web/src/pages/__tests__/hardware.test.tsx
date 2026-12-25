@@ -48,6 +48,39 @@ describe('HardwarePage', () => {
     expect(screen.getByText('128 GiB')).toBeTruthy()
   })
 
+  it('shows why an imported server is not ready and fetches it', async () => {
+    const user = userEvent.setup()
+    const imported = machine({ id: 'm2', label: 'imp-1', fetchState: 'idle', inventory: undefined })
+    const lost = machine({ id: 'm3', label: 'srv-lost', passwordUnreadable: true })
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return new Response('{"message":"fetch started"}', { status: 202 })
+      if (typeof url === 'string' && url.endsWith('/machines/inspect')) return new Response('[]', { status: 200 })
+      return new Response(JSON.stringify([imported, lost]), { status: 200 })
+    })
+    render(
+      <MemoryRouter>
+        <HardwarePage />
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(screen.getByText('imp-1')).toBeTruthy())
+    expect(screen.getByText('Hardware not read yet — press Fetch')).toBeTruthy()
+    expect(screen.getByText(/BMC password unreadable/)).toBeTruthy()
+    const buttons = screen.getAllByRole('button', { name: 'Fetch' })
+    expect(buttons).toHaveLength(2)
+    // The server whose password cannot be read is not fetchable.
+    expect(buttons[1].hasAttribute('disabled')).toBe(true)
+    await user.click(buttons[0])
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          (c) =>
+            c[0] === '/api/v1/machines/m2/fetch' &&
+            (c[1] as RequestInit | undefined)?.method === 'POST',
+        ),
+      ).toBe(true),
+    )
+  })
+
   it('creates a machine via the modal (password sent on create)', async () => {
     const user = userEvent.setup()
     fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {

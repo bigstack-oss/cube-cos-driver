@@ -22,12 +22,19 @@ const (
 	ErrPFPing    ErrCode = "PF_PING"       // a peer or gateway is unreachable
 	ErrPFSkew    ErrCode = "PF_CLOCK_SKEW" // clock skew exceeds the ±5s gate
 	ErrPFTopo    ErrCode = "PF_TOPOLOGY"   // failed to configure bond/vlan/ip
-	ErrPFTimeout ErrCode = "PF_TIMEOUT"    // matrix never converged
+	ErrPFTimeout ErrCode = "PF_TIMEOUT"    // preflight did not pass within its time limit
+
+	// Restore and reboot (installer, after green light 1).
+	ErrRestoreTimeout ErrCode = "RESTORE_TIMEOUT" // restore did not finish within its time limit
+	ErrRebootTimeout  ErrCode = "REBOOT_TIMEOUT"  // the installed OS did not check in within its time limit
 
 	// Apply (post-reboot, green light 2).
 	ErrApplyDownload ErrCode = "APPLY_DOWNLOAD" // snapshot fetch failed
 	ErrApplyFailed   ErrCode = "APPLY_FAILED"   // hex_config snapshot_apply failed
-	ErrApplyTimeout  ErrCode = "APPLY_TIMEOUT"  // FTS never completed
+	ErrApplyTimeout  ErrCode = "APPLY_TIMEOUT"  // apply did not finish within its time limit
+
+	// The master failed, so this node cannot join the cluster.
+	ErrMasterFailed ErrCode = "MASTER_FAILED"
 
 	ErrCancelled ErrCode = "CANCELLED" // deploy cancelled by the operator
 	// The driver restarted while the deploy was running; it is not resumed.

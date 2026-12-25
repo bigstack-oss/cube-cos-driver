@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/bigstack-oss/cube-cos-driver/internal/clusterssh"
 	"github.com/bigstack-oss/cube-cos-driver/internal/discovery"
@@ -70,13 +71,19 @@ func newHandler(cfg Config) (http.Handler, *orchestrator.Manager, error) {
 	if keyFile == "" {
 		keyFile = filepath.Join(cfg.DataDir, ".secret-key")
 	}
-	box, err := secret.Load(cfg.SecretKey, keyFile)
+	// With stored passwords and no key file, no new key file is written: the
+	// original can still be put back.
+	machinesDir := filepath.Join(cfg.DataDir, "machines")
+	box, keyMissing, err := secret.Open(cfg.SecretKey, keyFile, inventory.HasEncrypted(machinesDir))
 	if err != nil {
 		return nil, nil, err
 	}
-	machineStore, err := inventory.NewStore(filepath.Join(cfg.DataDir, "machines"), box)
+	machineStore, err := inventory.NewStore(machinesDir, box)
 	if err != nil {
 		return nil, nil, err
+	}
+	if msg := keyProblem(machineStore.Unreadable(), keyMissing, cfg.SecretKey != ""); msg != "" {
+		log.Print(msg)
 	}
 	discoverer := cfg.Discoverer
 	if discoverer == nil {
@@ -154,6 +161,7 @@ func newHandler(cfg Config) (http.Handler, *orchestrator.Manager, error) {
 	h.register(mux)
 	mh := &machineHandlers{store: machineStore, discoverer: discoverer, mgr: mgr}
 	mh.register(mux)
+	mgr.OnStop(mh.bg.Wait)
 	agentBin := cfg.AgentBinPath
 	if agentBin == "" {
 		if exe, err := os.Executable(); err == nil {
@@ -203,4 +211,30 @@ func newHandler(cfg Config) (http.Handler, *orchestrator.Manager, error) {
 
 	mux.Handle("/", webui.Handler())
 	return mux, mgr, nil
+}
+
+// keyProblem is the start-up error line for stored BMC passwords the current
+// key cannot decrypt: which servers, the likely cause and how to recover.
+// "" when every password is readable. It carries no key material and no key
+// file path.
+func keyProblem(labels []string, keyMissing, fromEnv bool) string {
+	if len(labels) == 0 {
+		return ""
+	}
+	const where = "the key file (.secret-key in the data dir, or the file named by --secret-key-file)"
+	cause := where + " is not the one they were saved with (replaced or restored from another install)"
+	recover := "Put the original key file back and restart the driver"
+	switch {
+	case keyMissing:
+		cause = where + " is missing; no new key file was written"
+	case fromEnv:
+		cause = "SNAPSHOT_SECRET_KEY is not the key they were saved with"
+		recover = "Start the driver with the original key"
+	}
+	names := make([]string, len(labels))
+	for i, l := range labels {
+		names[i] = strings.NewReplacer("\n", "", "\r", "").Replace(l)
+	}
+	return fmt.Sprintf("ERROR secret key: the stored BMC password of %d server(s) cannot be decrypted (%s): %s. %s, or re-enter the BMC password of each server on the Hardware pool page. Until then plan, deploy, fetch and inspect are refused for them.",
+		len(names), strings.Join(names, ", "), cause, recover)
 }

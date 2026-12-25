@@ -89,6 +89,14 @@ A machine in a response:
 
 `assignment` is the first entry of `assignments`, kept for older clients.
 
+`passwordUnreadable: true` marks a machine whose stored password the driver's
+current key cannot decrypt (key file missing or replaced, or
+`SNAPSHOT_SECRET_KEY` changed); it is omitted otherwise. For such a machine
+the deploy plan, deploy start, fetch, inspect and a `PUT` without
+`bmc.password` answer `409` with `re-enter the BMC password for server
+<label>: ...`. A `PUT` with `bmc.password` stores the new password and clears
+the flag.
+
 `fetchState` is `idle`, `fetching`, `ok` or `error`. `inventory.source` is
 `redfish`, `ipmi`, `inspect` (reported by an inspect boot) or `simulated`.
 `bmc.cipher` pins the IPMI cipher suite; it is omitted when `0` (try all).
@@ -125,6 +133,7 @@ they read.
 | `201` / `200` | Created / updated. |
 | `400` | Invalid JSON; `label` or `bmc.address` missing (create); or the store rejects the input. |
 | `404` | Unknown machine (`PUT`). |
+| `409` | `PUT` without `bmc.password` for a machine whose stored password is unreadable. |
 | `502` | The BMC could not be reached or refused the credentials. |
 
 ### `POST /api/v1/machines/{id}/fetch`
@@ -132,22 +141,41 @@ they read.
 Asynchronous hardware discovery over the BMC (Redfish first, IPMI FRU
 fallback). `202 {"message": "fetch started"}`; progress shows in `fetchState`.
 A second call while one is running is `202 {"message": "fetch already in progress"}`.
+`409` when the stored password is unreadable.
 
 ### `PUT /api/v1/machines/{id}/assignment`
 
 Body `{"clusterId": "...", "hostname": "...", "osDisk": "..."}`. Any other
 machine bound to the same node is unbound. A machine may hold bindings in more
-than one cluster. `400` if `clusterId` or `hostname` is missing, `404` for an
-unknown machine. The cluster and hostname are not checked against stored
-clusters.
+than one cluster. `404` for an unknown machine. The cluster and hostname are
+not checked against stored clusters.
+
+`400`, with a message that names the node, the server and the disk, when:
+
+- `clusterId` or `hostname` is missing;
+- the machine has no inventory yet (`... has no hardware inventory — fetch its
+  hardware first`): its installer's check-in could never be matched;
+- `osDisk` is empty, or is not a disk of the machine's inventory. Names match
+  with or without `/dev/` and without regard to case; a RAID virtual disk is
+  named as the inventory lists it. An inventory that lists no disks (IPMI
+  only) cannot be checked: run an inspect first;
+- the disk is smaller than 32 GiB. This is a floor against a wrong pick, not
+  the size an image needs; a disk of unknown size passes.
 
 ### `POST /api/v1/machines/import`
 
 Multipart upload (`file` field, at most 8 MiB in memory) of an `.xlsx` or
 `.csv` with header columns `label, bmc_address, bmc_username, bmc_password`.
-`200 {"created": N, "errors": [{"row": R, "message": "..."}]}` (`errors` is
-`null` when there are none). `400` for a missing `file` field, another file
-type, or an unreadable file. Imported machines are not verified against the BMC.
+`200 {"created": N, "fetching": N, "errors": [{"row": R, "message": "..."}]}`
+(`errors` is `null` when there are none). `400` for a missing `file` field,
+another file type, or an unreadable file.
+
+Rows are stored without contacting the BMC, so a wrong address or password is
+not an import error. The driver then reads the hardware of each created
+machine in the background, four at a time, as `POST .../fetch` does:
+`fetchState` is `fetching`, then `ok` with an `inventory`, or `error` with the
+reason in `fetchError`. A machine cannot be assigned until it has an
+inventory; fetch it again after fixing its entry.
 
 ## Deploy
 
@@ -185,14 +213,14 @@ machine; it is omitted when there is none. `200` when every node is assigned,
 ### `POST /api/v1/clusters/{id}/deploy`
 
 ```json
-{ "confirm": true, "hostnames": ["cube-2"], "manual": false, "image": "",
+{ "confirm": true, "hostnames": ["cube-2", "cube-3"], "manual": false, "image": "",
   "optOutRepair": false, "simulateAirgap": false }
 ```
 
 | Field | Meaning |
 |---|---|
 | `confirm` | Required, must be `true`. |
-| `hostnames` | Optional subset of the cluster's nodes. Default: all. |
+| `hostnames` | Optional subset of the cluster's nodes. Default: all. See below for a subset without the master. |
 | `manual` | Step-by-step deploy: each phase waits for `deploy/step/next`. |
 | `image` | PXE menu entry to boot (a `name` from `GET /api/v1/pxe/images`). Empty boots the current default. Ignored under `--simulate` without `--pxe-root`. |
 | `optOutRepair` | Validation aid: the node agent leaves the marker that turns cluster auto-repair off. |
@@ -201,10 +229,19 @@ machine; it is omitted when there is none. `200` when every node is assigned,
 | Status | When |
 |---|---|
 | `202` | Started; the body is the status document below. A running deploy of the same cluster is replaced, also while its servers are still booting from the network: the PXE default it holds is given back first. |
-| `400` | `confirm` is not `true`; `hostnames` matches no node; or a node has an enabled interface with an IP address and no usable netmask. |
+| `400` | `confirm` is not `true`; `hostnames` matches no node; a node has an enabled interface with an IP address and no usable netmask; or a node's install disk fails the check of the assignment route (`deploy refused: node <host>: ...`), for example an assignment stored by an older driver. |
 | `404` | Unknown cluster. |
-| `409` | A node has no machine assigned; a node's machine is in another cluster's running deploy; the driver has no PXE folder (`deploy refused: PXE_ROOT is not set ...`, not under `--simulate`); the PXE folder has no readable `grub.cfg` (`deploy refused: PXE_ROOT has no readable grub.cfg ...`); or the shared PXE default is held by another cluster's deploy or an inspect (`PXE default is busy ...`). Nothing is power-cycled. |
+| `409` | A node has no machine assigned; a machine's stored BMC password is unreadable (`deploy refused: re-enter the BMC password for server <label>: ...`); a node's machine is in another cluster's running deploy; the driver has no PXE folder (`deploy refused: PXE_ROOT is not set ...`, not under `--simulate`); the PXE folder has no readable `grub.cfg` (`deploy refused: PXE_ROOT has no readable grub.cfg ...`); or the shared PXE default is held by another cluster's deploy or an inspect (`PXE default is busy ...`). Nothing is power-cycled. |
 | `500` | The deploy could not start for another reason, for example an `image` that is not a menu entry (`no menuentry ...`). |
+
+**A subset without the master.** The master is the first control node. When
+`hostnames` leaves it out (the example above, to redeploy `cube-2` and
+`cube-3`), the run has no master to wait for: its nodes get their apply gate
+at start and apply as soon as they have rebooted, and in manual mode step 4
+(apply master) is complete at once. The cluster's master must already be
+installed and running; the driver cannot check that. If it is not, the nodes
+fail at apply (`APPLY_FAILED`, or `APPLY_TIMEOUT` after the apply limit).
+`set_ready` is not run again.
 
 ### `GET /api/v1/clusters/{id}/deploy`
 
@@ -212,6 +249,7 @@ machine; it is omitted when there is none. `200` when every node is assigned,
 {
   "clusterId": "aabbccddee01",
   "startedAt": "2026-12-24T05:31:04Z",
+  "status": "running",
   "master": "cube-1",
   "nodes": {
     "cube-1": {
@@ -259,6 +297,8 @@ Deploy fields:
 
 | Field | Meaning |
 |---|---|
+| `status` | Overall result, derived from the nodes: `running`; `failed` as soon as a node is in `error` (the cluster can no longer complete; other nodes may still be working); `cancelled` after a cancel; `done` when every node is `done`. `cluster set_ready` is tracked apart, in `setReadyDone`. |
+| `statusReason` | With `failed` or `cancelled`: the node and code behind it, for example `master cube-1 failed (APPLY_FAILED): ...`. Omitted otherwise. |
 | `master` | The node that applies first; the others wait for it. |
 | `verifyTargets` | Control addresses checked from the driver once every node is `done`. |
 | `clusterReady`, `verify` | Result of that check. `verify` is absent until it has run. |
@@ -273,6 +313,7 @@ Node fields:
 |---|---|
 | `state` | See the state list below. |
 | `message`, `errCode` | Set on `error`. `errCode` is also set while a preflight is failing. Omitted when empty. |
+| `failedIn` | With `MASTER_FAILED`: the state the node was in when the master failed. |
 | `preflight` | Checks the OS-phase agent reported with `agents/report`. |
 | `installerPreflight` | The installer's network preflight: link carrier, clock skew and the ping matrix. |
 | `rekickSeq` | Counts preflight re-runs asked for this node. |
@@ -322,13 +363,36 @@ the PXE server before the installer checks in, and under `--simulate`.
 | `PF_PING` | A peer or the gateway is unreachable. |
 | `PF_CLOCK_SKEW` | Clock skew is over the limit (5 s). |
 | `PF_TOPOLOGY` | The bond, VLAN or address could not be configured. |
-| `PF_TIMEOUT` | The ping matrix never converged. |
+| `PF_TIMEOUT` | No progress in preflight within its limit (30 minutes): the node stayed in `preflighting` or `preflight-ok`. |
+| `RESTORE_TIMEOUT` | No progress in `restoring` within its limit (90 minutes). |
+| `REBOOT_TIMEOUT` | The installed OS did not check in within the limit after the restore (30 minutes in `rebooting`). |
 | `APPLY_DOWNLOAD` | The snapshot could not be fetched. |
 | `APPLY_FAILED` | The snapshot apply failed. |
-| `APPLY_TIMEOUT` | The apply never completed. |
+| `APPLY_TIMEOUT` | No progress within the apply limit (2 hours): in `applying`, or in `checked-in` / `waiting-controller` once nothing holds the node. |
+| `MASTER_FAILED` | The master is in `error`, so this node cannot join the cluster. Set on every node that was not yet `done`; the message names the master and its code. |
 | `CANCELLED` | The deploy was cancelled. |
 | `DRIVER_RESTARTED` | The driver restarted while the deploy was running. The deploy is not resumed. |
 | `INTERNAL` | Driver error. |
+
+**Time limits.** After the installer's first check-in each step has a limit
+with no progress, meaning no change of state: preflight 30 minutes, restore
+90 minutes, reboot 30 minutes, apply 2 hours. They are sized well above a
+normal install (about 32 minutes end to end for one node) and can be changed
+with the environment variables `DEPLOY_PREFLIGHT_TIMEOUT`,
+`DEPLOY_RESTORE_TIMEOUT`, `DEPLOY_REBOOT_TIMEOUT` and `DEPLOY_APPLY_TIMEOUT`
+(a duration such as `90m` or `3h`); `--simulate` uses 1 minute for each. A
+legacy `imaged` node whose installer never checks in fails with `PXE_TIMEOUT`
+after 30 minutes. Not timed: a node waiting for the master (the master's
+limits cover it), and in manual mode a node waiting for `deploy/step/next`.
+A preflight re-run (`deploy/preflight/rekick`) starts the preflight limit
+again; without one, a node whose preflight keeps failing is failed when the
+limit ends.
+
+A node the driver fails this way, or with `MASTER_FAILED`, is final like any
+other failed node. If it had not begun to restore, its gate records are
+removed from its BMC as on a cancel, so it does not go on to restore; a node
+that was already restoring or later keeps its records, finishes what it was
+doing, and gets no apply gate.
 
 ### `POST /api/v1/clusters/{id}/deploy/cancel`
 
@@ -401,8 +465,10 @@ there is no deploy in memory, the node is not part of it, or the node is not in
 
 Writes the apply gate to one node's BMC so that node applies (one-by-one
 deploys). `200 {"message": "released", "hostname": "..."}`. Failures are
-`400 {"error": "..."}`: the node is not in the deploy, the driver has no BMC
-gate writer (`--simulate`), or the BMC write failed.
+`400 {"error": "..."}`: the node is not in the deploy, the node is in
+`error`, the driver has no BMC gate writer (`--simulate`), or the BMC write
+failed. Not needed for a subset deploy without the master, whose nodes are
+not held.
 
 ### `GET /api/v1/pxe/images`
 
@@ -549,6 +615,19 @@ and for the Advisor `AdvisorFile`, `AdvisorLBIP`, `AdvisorPool`,
 used for the run and never stored in the record. `lab` turns support-matrix
 refusals into warnings.
 
+Checks that the first step (preflight) cannot make are not passed silently:
+
+- An Advisor install is refused (`State: "error"`, the step's `Err` ends with
+  `(tick Lab install to override)`) when its bundle signature cannot be
+  checked: no manifest matches the cluster's version, or the matching manifest
+  has no trust key. With `lab: true` it goes on.
+- Every skipped check is added to the record's `Warnings` and printed in the
+  preflight output with `⚠`: the Advisor signature under `lab`, `support
+  matrix not checked: no support-matrix manifest matches this cluster's
+  version (...)` for CubeCMP, and `integrity of <file> not checked: no
+  <file>.md5 beside it` for each staged file without an `.md5`. A file with
+  an `.md5` that does not match still fails the install.
+
 | Status | When |
 |---|---|
 | `202` | Started; the body is the install record. |
@@ -565,7 +644,8 @@ The install record:
   "Params": { "Project": "appfw" },
   "Steps": [{ "Name": "...", "Title": "...", "State": "done", "Output": "...",
               "Err": "", "StartedAt": "...", "FinishedAt": "..." }],
-  "Current": 0, "State": "running", "Portal": "", "Warnings": null,
+  "Current": 0, "State": "running", "Portal": "",
+  "Warnings": ["integrity of cube-portal-x.pigz not checked: no cube-portal-x.pigz.md5 beside it"],
   "Manifest": "v3.2.0", "Lab": false }
 ```
 

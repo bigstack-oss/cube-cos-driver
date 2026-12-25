@@ -14,13 +14,22 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 const keyLen = 32 // AES-256
 
 type Box struct {
 	gcm cipher.AEAD
+
+	mu sync.Mutex
+	// pendingKey and pendingFile hold a key that is not on disk yet.
+	pendingKey  []byte
+	pendingFile string
 }
+
+// ErrKeyFileExists is returned by Persist when a key file appeared after start.
+var ErrKeyFileExists = errors.New("secret: a key file appeared after the driver started — restart the driver to use it")
 
 // parseKey accepts a 32-byte key as hex (64 chars) or base64.
 func parseKey(s string) ([]byte, error) {
@@ -68,26 +77,74 @@ func FromString(key string) (*Box, error) {
 //  2. an existing keyFile
 //  3. a freshly generated key persisted to keyFile (0600)
 func Load(keyString, keyFile string) (*Box, error) {
+	box, _, err := Open(keyString, keyFile, false)
+	return box, err
+}
+
+// Open is Load for a data dir that may already hold encrypted values. With
+// hold set, a missing key file is not written: the new key stays in memory
+// until Persist, so the original file can still be put back. missing reports
+// that case.
+func Open(keyString, keyFile string, hold bool) (box *Box, missing bool, err error) {
 	if strings.TrimSpace(keyString) != "" {
-		return FromString(keyString)
+		box, err = FromString(keyString)
+		return box, false, err
 	}
-	if data, err := os.ReadFile(keyFile); err == nil {
-		return FromString(string(data))
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+	if data, rerr := os.ReadFile(keyFile); rerr == nil {
+		box, err = FromString(string(data))
+		return box, false, err
+	} else if !errors.Is(rerr, os.ErrNotExist) {
+		return nil, false, rerr
 	}
 	key := make([]byte, keyLen)
 	if _, err := rand.Read(key); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if err := os.MkdirAll(filepath.Dir(keyFile), 0o700); err != nil {
-		return nil, err
+	box, err = newBox(key)
+	if err != nil {
+		return nil, false, err
 	}
-	encoded := hex.EncodeToString(key)
-	if err := os.WriteFile(keyFile, []byte(encoded), 0o600); err != nil {
-		return nil, err
+	box.pendingKey, box.pendingFile = key, keyFile
+	if hold {
+		return box, true, nil
 	}
-	return newBox(key)
+	return box, false, box.Persist()
+}
+
+// Persist writes a held key to its key file (0600); a no-op once the key is on
+// disk. It never replaces a file that is already there.
+func (b *Box) Persist() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.pendingFile == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(b.pendingFile), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(b.pendingFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return ErrKeyFileExists
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(hex.EncodeToString(b.pendingKey)); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	b.pendingKey, b.pendingFile = nil, ""
+	return nil
+}
+
+// Held reports whether the key is still only in memory.
+func (b *Box) Held() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.pendingFile != ""
 }
 
 // Encrypt returns base64(nonce||ciphertext).

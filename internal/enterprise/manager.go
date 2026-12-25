@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -498,9 +499,27 @@ func cliFailureMarker(output string) string {
 	return ""
 }
 
+// warner returns the sink for a check that was skipped or downgraded: the line
+// goes to the step output and, once, to the install record's Warnings.
+func (m *Manager) warner(in *Install, onLine func(string)) func(string) {
+	return func(w string) {
+		onLine("⚠ " + w)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if !slices.Contains(in.Warnings, w) {
+			in.Warnings = append(in.Warnings, w)
+			m.store.Save(in)
+		}
+	}
+}
+
 // enforceMatrix gates a cmp/advisor install on the manifest matching the
-// cluster's own /etc/version, not the client-named one. No match, no constraints.
+// cluster's own /etc/version, not the client-named one. With no match the
+// matrix is not checked, which is a warning; an Advisor bundle whose signature
+// cannot be checked (no manifest, or one with no trust key) is refused unless
+// this is a lab install.
 func (m *Manager) enforceMatrix(client clusterssh.Client, in *Install, onLine func(string)) error {
+	warn := m.warner(in, onLine)
 	var mf *Manifest
 	ver, err := sshList(client, "cat /etc/version")
 	if err != nil || len(ver) == 0 {
@@ -513,9 +532,16 @@ func (m *Manager) enforceMatrix(client clusterssh.Client, in *Install, onLine fu
 	version, build, commit := ParseVersion(ver[0])
 	mf = MatchManifest(LoadManifests(m.dir.Get()), version, build, commit)
 	if mf == nil {
+		why := fmt.Sprintf("no support-matrix manifest matches this cluster's version (%s)", version)
 		if in.Module == ModuleAdvisor {
-			onLine("⚠ advisor bundle signature not checked: no support-matrix manifest matches this cluster's version")
+			msg := "advisor bundle signature not checked: " + why
+			if !in.Lab {
+				return fmt.Errorf("%s (tick Lab install to override)", msg)
+			}
+			warn(msg + " (lab install, continuing)")
+			return nil
 		}
+		warn("support matrix not checked: " + why)
 		return nil
 	}
 	if in.Manifest != "" && in.Manifest != mf.Name {
@@ -523,22 +549,26 @@ func (m *Manager) enforceMatrix(client clusterssh.Client, in *Install, onLine fu
 		if !in.Lab {
 			return fmt.Errorf("%s (tick Lab install to override)", msg)
 		}
-		onLine("⚠ " + msg + " (lab install, continuing)")
+		warn(msg + " (lab install, continuing)")
 	}
 	file := in.Params.AppFile
 	if in.Module == ModuleAdvisor {
 		file = in.Params.AdvisorFile
 	}
-	warn, err := CheckModule(mf, in.Module, file, in.Lab)
+	note, err := CheckModule(mf, in.Module, file, in.Lab)
 	if err != nil {
 		return err
 	}
-	if warn != "" {
-		onLine("⚠ " + warn)
+	if note != "" {
+		warn(note)
 	}
 	if in.Module == ModuleAdvisor {
 		if mf.Trust == nil || mf.Trust.AdvisorReleaseKey == nil {
-			onLine("⚠ advisor bundle signature not checked: no trusted release key for manifest \"" + mf.Name + "\"")
+			msg := "advisor bundle signature not checked: no trusted release key for manifest \"" + mf.Name + "\""
+			if !in.Lab {
+				return fmt.Errorf("%s (tick Lab install to override)", msg)
+			}
+			warn(msg + " (lab install, continuing)")
 			return nil
 		}
 		onLine("Verifying the advisor bundle is signed with " + mf.Name + "'s release key…")
@@ -734,6 +764,7 @@ func (m *Manager) preflight(ctx context.Context, client clusterssh.Client, in *I
 			continue
 		}
 		onLine(fmt.Sprintf("  ✓ %s (%s)", name, humanSize(fi.Size())))
+		m.warner(in, onLine)(fmt.Sprintf("integrity of %s not checked: no %s.md5 beside it", name, name))
 	}
 	onLine("Preflight checks passed.")
 	return nil

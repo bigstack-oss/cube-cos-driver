@@ -59,9 +59,27 @@ func main() {
 		fake := orchestrator.NewFakeExecutor()
 		fake.LogCalls = true
 		cfg.DeployExecutor = fake
-		cfg.DeployConfig = orchestrator.Config{PollInterval: 800 * time.Millisecond, StageTimeout: time.Minute, PowerStagger: 5 * time.Second, BootResetVerify: 5 * time.Second}
+		cfg.DeployConfig = orchestrator.Config{PollInterval: 800 * time.Millisecond, StageTimeout: time.Minute, PowerStagger: 5 * time.Second, BootResetVerify: 5 * time.Second,
+			PreflightTimeout: time.Minute, RestoreTimeout: time.Minute, RebootTimeout: time.Minute, ApplyTimeout: time.Minute}
 		cfg.Discoverer = discovery.Simulated{}
 		log.Printf("deploy simulation mode: using fake executor + simulated BMC discovery (no real IPMI)")
+	}
+	// Per-step time limits of a deploy; unset keeps the default (or the simulate value).
+	for name, dst := range map[string]*time.Duration{
+		"DEPLOY_PREFLIGHT_TIMEOUT": &cfg.DeployConfig.PreflightTimeout,
+		"DEPLOY_RESTORE_TIMEOUT":   &cfg.DeployConfig.RestoreTimeout,
+		"DEPLOY_REBOOT_TIMEOUT":    &cfg.DeployConfig.RebootTimeout,
+		"DEPLOY_APPLY_TIMEOUT":     &cfg.DeployConfig.ApplyTimeout,
+	} {
+		v := os.Getenv(name)
+		if v == "" {
+			continue
+		}
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			log.Fatalf("%s: %q is not a duration such as 90m or 2h", name, v)
+		}
+		*dst = d
 	}
 	handler, err := api.New(cfg)
 	if err != nil {

@@ -152,8 +152,8 @@ func TestManager_Advisor_ExistingActiveFramework_SkipsCreate(t *testing.T) {
 		}
 		return nil, nil
 	})
-	m.Start("cl1", "advisor", "10.32.10.140", "pw", InstallParams{Project: "appfw", Framework: "appfw",
-		AdvisorFile: "cube-advisor-1.2.3.pigz", AdvisorLBIP: "10.0.0.9", LBIP: "10.32.36.120"}, false, false, nil)
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw", InstallParams{Project: "appfw", Framework: "appfw",
+		AdvisorFile: "cube-advisor-1.2.3.pigz", AdvisorLBIP: "10.0.0.9", LBIP: "10.32.36.120"}, false, false, true, nil, nil)
 	waitState(t, m, "cl1", "advisor", "done")
 	if containsCmd(mc.Runs, "framework_create appfw") {
 		t.Fatalf("should not recreate an active framework: %v", mc.Runs)
@@ -178,8 +178,8 @@ func TestManager_Advisor_ExistingActiveFramework_SkipsCreate(t *testing.T) {
 // framework and would otherwise leave a stale "done" record behind.
 func TestManager_AppFWUninstall_CascadesAdvisor(t *testing.T) {
 	m, _ := newTestMgr(t, frameworkActiveAfterCreate("appfw", nil))
-	m.Start("cl1", "advisor", "10.32.10.140", "pw", InstallParams{Project: "appfw", Framework: "appfw", OSImage: "r.raw",
-		AdvisorFile: "cube-advisor-1.2.3.pigz", AdvisorLBIP: "10.0.0.9", LBIP: "10.32.36.120"}, false, false, nil)
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw", InstallParams{Project: "appfw", Framework: "appfw", OSImage: "r.raw",
+		AdvisorFile: "cube-advisor-1.2.3.pigz", AdvisorLBIP: "10.0.0.9", LBIP: "10.32.36.120"}, false, false, true, nil, nil)
 	waitState(t, m, "cl1", "advisor", "done")
 
 	m.StartUninstall("cl1", "appfw", "10.32.10.140", "pw", InstallParams{Project: "appfw"}, false)
@@ -723,9 +723,9 @@ func TestManager_TransportLoss_SaysTheCommandMayStillBeRunning(t *testing.T) {
 		}
 		return nil, nil
 	}))
-	m.Start("cl1", "advisor", "10.32.10.140", "pw",
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw",
 		InstallParams{Project: "appfw", Framework: "appfw", LBIP: "10.32.36.120", OSImage: "r.raw",
-			AdvisorFile: "cube-advisor-1.2.3.pigz", AdvisorLBIP: "10.0.0.9"}, false, false, nil)
+			AdvisorFile: "cube-advisor-1.2.3.pigz", AdvisorLBIP: "10.0.0.9"}, false, false, true, nil, nil)
 	waitState(t, m, "cl1", "advisor", "error")
 
 	in, _ := m.Status("cl1", "advisor")
@@ -756,9 +756,9 @@ func TestManager_CommandFailure_StillReadsAsOne(t *testing.T) {
 		}
 		return nil, nil
 	}))
-	m.Start("cl1", "advisor", "10.32.10.140", "pw",
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw",
 		InstallParams{Project: "appfw", Framework: "appfw", LBIP: "10.32.36.120", OSImage: "r.raw",
-			AdvisorFile: "cube-advisor-1.2.3.pigz", AdvisorLBIP: "10.0.0.9"}, false, false, nil)
+			AdvisorFile: "cube-advisor-1.2.3.pigz", AdvisorLBIP: "10.0.0.9"}, false, false, true, nil, nil)
 	waitState(t, m, "cl1", "advisor", "error")
 
 	in, _ := m.Status("cl1", "advisor")
@@ -800,10 +800,10 @@ func TestPreflightChecksEveryConsoleAddress(t *testing.T) {
 		}
 		return nil, nil
 	}))
-	m.Start("cl1", "advisor", "10.32.10.140", "pw",
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw",
 		InstallParams{Project: "appfw", Framework: "appfw", LBIP: "10.32.36.120", OSImage: "r.raw",
 			AdvisorFile: "cube-advisor-1.2.3.pigz", AdvisorLBIP: "10.0.0.9",
-			AdvisorPool: []string{"10.0.0.10", "10.0.0.11"}}, false, false, nil)
+			AdvisorPool: []string{"10.0.0.10", "10.0.0.11"}}, false, false, true, nil, nil)
 	waitState(t, m, "cl1", "advisor", "done")
 
 	mu.Lock()
@@ -833,10 +833,10 @@ func TestPreflightRefusesATakenConsoleAddress(t *testing.T) {
 		}
 		return nil, nil
 	}))
-	m.Start("cl1", "advisor", "10.32.10.140", "pw",
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw",
 		InstallParams{Project: "appfw", Framework: "appfw", LBIP: "10.32.36.120", OSImage: "r.raw",
 			AdvisorFile: "cube-advisor-1.2.3.pigz", AdvisorLBIP: "10.0.0.9",
-			AdvisorPool: []string{"10.0.0.10", "10.0.0.11"}}, false, false, nil)
+			AdvisorPool: []string{"10.0.0.10", "10.0.0.11"}}, false, false, true, nil, nil)
 	waitState(t, m, "cl1", "advisor", "error")
 
 	in, _ := m.Status("cl1", "advisor")
@@ -866,10 +866,10 @@ func TestPreflightSkipsConsoleAddressesTheAdvisorAlreadyOwns(t *testing.T) {
 		}
 		return nil, nil
 	}))
-	m.Start("cl1", "advisor", "10.32.10.140", "pw",
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw",
 		InstallParams{Project: "appfw", Framework: "appfw", LBIP: "10.32.36.120", OSImage: "r.raw",
 			AdvisorFile: "cube-advisor-1.2.3.pigz", AdvisorLBIP: "10.0.0.9",
-			AdvisorPool: []string{"10.0.0.60"}}, false, false, nil)
+			AdvisorPool: []string{"10.0.0.60"}}, false, false, true, nil, nil)
 	waitState(t, m, "cl1", "advisor", "done")
 
 	mu.Lock()
@@ -896,10 +896,10 @@ func TestPreflightStillProbesAddressesNewToTheAdvisor(t *testing.T) {
 		}
 		return nil, nil
 	}))
-	m.Start("cl1", "advisor", "10.32.10.140", "pw",
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw",
 		InstallParams{Project: "appfw", Framework: "appfw", LBIP: "10.32.36.120", OSImage: "r.raw",
 			AdvisorFile: "cube-advisor-1.2.3.pigz", AdvisorLBIP: "10.0.0.9",
-			AdvisorPool: []string{"10.0.0.60", "10.0.0.61"}}, false, false, nil)
+			AdvisorPool: []string{"10.0.0.60", "10.0.0.61"}}, false, false, true, nil, nil)
 	waitState(t, m, "cl1", "advisor", "error")
 
 	in, _ := m.Status("cl1", "advisor")
@@ -1060,14 +1060,77 @@ func TestPreflight_AdvisorSignatureChecked(t *testing.T) {
 	}
 }
 
-func TestPreflight_AdvisorNoKeyWarns(t *testing.T) {
+// A manifest with no trust key cannot vouch for the bundle: refused, and a lab
+// install goes on with the skipped check in the record's warnings.
+func TestPreflight_AdvisorNoKeyRefusedUnlessLab(t *testing.T) {
+	const skipped = `advisor bundle signature not checked: no trusted release key for manifest "t1"`
 	m, _ := newTestMgr(t, etcVersion(testClusterVersion, frameworkActiveAfterCreate("appfw", nil)))
 	mf := writeAdvisorManifest(t, m, nil)
-	m.Start("cl1", "advisor", "10.32.10.140", "pw", advisorParams(), false, false, nil, mf)
-	waitState(t, m, "cl1", "advisor", "done")
+	m.Start("cl1", "advisor", "192.0.2.140", "pw", advisorParams(), false, false, nil, mf)
+	waitState(t, m, "cl1", "advisor", "error")
 	in, _ := m.Status("cl1", "advisor")
-	if !strings.Contains(in.Steps[0].Output, `⚠ advisor bundle signature not checked: no trusted release key for manifest "t1"`) {
+	if !strings.Contains(in.Steps[0].Err, skipped) || !strings.Contains(in.Steps[0].Err, "tick Lab install") {
+		t.Fatalf("preflight Err = %q", in.Steps[0].Err)
+	}
+	if strings.Contains(in.Steps[0].Output, "kubectl") {
+		t.Fatalf("install went on past the refusal: %q", in.Steps[0].Output)
+	}
+
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw", advisorParams(), false, false, true, nil, mf)
+	waitState(t, m, "cl1", "advisor", "done")
+	in, _ = m.Status("cl1", "advisor")
+	if !strings.Contains(in.Steps[0].Output, "⚠ "+skipped) || !hasWarning(in, skipped) {
+		t.Fatalf("lab install: output %q warnings %q", in.Steps[0].Output, in.Warnings)
+	}
+}
+
+// No manifest matches the cluster's version: an Advisor install is refused
+// unless it is a lab install.
+func TestPreflight_AdvisorNoManifestRefusedUnlessLab(t *testing.T) {
+	const skipped = "advisor bundle signature not checked: no support-matrix manifest matches this cluster's version (9.9.9)"
+	m, _ := newTestMgr(t, frameworkActiveAfterCreate("appfw", nil))
+	m.Start("cl1", "advisor", "192.0.2.140", "pw", advisorParams(), false, false, nil)
+	waitState(t, m, "cl1", "advisor", "error")
+	in, _ := m.Status("cl1", "advisor")
+	if !strings.Contains(in.Steps[0].Err, skipped) || !strings.Contains(in.Steps[0].Err, "tick Lab install") {
+		t.Fatalf("preflight Err = %q", in.Steps[0].Err)
+	}
+
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw", advisorParams(), false, false, true, nil, nil)
+	waitState(t, m, "cl1", "advisor", "done")
+	in, _ = m.Status("cl1", "advisor")
+	if !hasWarning(in, skipped) {
+		t.Fatalf("lab install warnings = %q", in.Warnings)
+	}
+}
+
+func hasWarning(in *Install, sub string) bool {
+	for _, w := range in.Warnings {
+		if strings.Contains(w, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// An artifact with no .md5 beside it passes, and the skipped check is recorded.
+func TestPreflight_NoMD5SidecarIsAWarning(t *testing.T) {
+	dir := stageDatadir(t, "not-checked")
+	st, _ := NewStore(filepath.Join(dir, "installs"))
+	mc := &clusterssh.MockClient{Script: frameworkActiveAfterCreate("cmp", nil)}
+	m := NewManager(st, NewDir(dir, filepath.Join(dir, "enterprise")), func(h, u, p string) (clusterssh.Client, error) { return mc, nil })
+	m.Start("cl1", "appfw", "192.0.2.140", "pw", validAppFWParams(), false, false, nil)
+	waitState(t, m, "cl1", "appfw", "done")
+	in, _ := m.Status("cl1", "appfw")
+	if !hasWarning(in, "integrity of r.raw not checked: no r.raw.md5 beside it") {
+		t.Fatalf("warnings = %q", in.Warnings)
+	}
+	if !strings.Contains(in.Steps[0].Output, "⚠ integrity of r.raw not checked") {
 		t.Fatalf("preflight output = %q", in.Steps[0].Output)
+	}
+	// Persisted with the record.
+	if got, ok := st.Load("cl1", "appfw"); !ok || !hasWarning(got, "r.raw.md5") {
+		t.Fatalf("stored record warnings = %+v (%v)", got, ok)
 	}
 }
 
@@ -1141,11 +1204,19 @@ func TestPreflight_AdvisorWithoutClientManifestIsSignatureChecked(t *testing.T) 
 	}
 }
 
-func TestPreflight_NoMatchingManifestNoConstraints(t *testing.T) {
+// With no manifest for the cluster's version a CMP install is not constrained,
+// and the record says the matrix was not checked.
+func TestPreflight_NoMatchingManifestWarns(t *testing.T) {
 	m, _ := newTestMgr(t, nil)
 	writeCmpManifest(t, m, "vOther", "1.0.0")
-	if out, err := runMatrixPreflight(m, cmpInstall("cube-portal-3.0.0.pigz", "", false)); err != nil && strings.Contains(err.Error(), "support matrix") {
+	in := cmpInstall("cube-portal-3.0.0.pigz", "", false)
+	out, err := runMatrixPreflight(m, in)
+	if err != nil && strings.Contains(err.Error(), "support matrix") {
 		t.Fatalf("no matching manifest must not constrain: %v (%s)", err, out)
+	}
+	const skipped = "support matrix not checked: no support-matrix manifest matches this cluster's version"
+	if !hasWarning(in, skipped) || !strings.Contains(out, "⚠ "+skipped) {
+		t.Fatalf("warnings = %q, output = %s", in.Warnings, out)
 	}
 }
 
@@ -1253,7 +1324,7 @@ func TestPreflightRefusesATakenAdvisorLBIP(t *testing.T) {
 		}
 		return nil, nil
 	}))
-	m.Start("cl1", "advisor", "10.32.10.140", "pw", advisorParams(), false, false, nil)
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw", advisorParams(), false, false, true, nil, nil)
 	waitState(t, m, "cl1", "advisor", "error")
 	in, _ := m.Status("cl1", "advisor")
 	if !strings.Contains(in.Steps[0].Err, "Advisor LB IP 10.0.0.9 is already in use") {
@@ -1277,7 +1348,7 @@ func TestPreflightSkipsTheAdvisorsOwnLBIP(t *testing.T) {
 		}
 		return nil, nil
 	}))
-	m.Start("cl1", "advisor", "10.32.10.140", "pw", advisorParams(), false, false, nil)
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw", advisorParams(), false, false, true, nil, nil)
 	waitState(t, m, "cl1", "advisor", "done")
 	mu.Lock()
 	defer mu.Unlock()
@@ -1290,7 +1361,7 @@ func TestPreflightRefusesAdvisorLBIPInThePool(t *testing.T) {
 	m, _ := newTestMgr(t, frameworkActiveAfterCreate("appfw", nil))
 	p := advisorParams()
 	p.AdvisorPool = []string{"10.0.0.10", "10.0.0.9"}
-	m.Start("cl1", "advisor", "10.32.10.140", "pw", p, false, false, nil)
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw", p, false, false, true, nil, nil)
 	waitState(t, m, "cl1", "advisor", "error")
 	in, _ := m.Status("cl1", "advisor")
 	if !strings.Contains(in.Steps[0].Err, "also in the web-console pool") {

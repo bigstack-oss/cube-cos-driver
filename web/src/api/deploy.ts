@@ -61,9 +61,15 @@ export type NodeDeploy = {
 export type CellStatus = 'pending' | 'active' | 'done' | 'error'
 export type PhaseCell = { name: string; status: CellStatus }
 
+// Overall result of a deploy, derived by the driver from its nodes.
+export type DeployStatus = 'running' | 'failed' | 'done' | 'cancelled'
+
 export type Deploy = {
   clusterId: string
   startedAt: string
+  status?: DeployStatus
+  // Why it failed or was cancelled: the node and code behind it.
+  statusReason?: string
   nodes: Record<string, NodeDeploy>
   // Manual step-gated deploy: manualStep is the current gate cursor
   // (1=preflight 2=restore 3=reboot 4=apply-master 5=apply-rest 6=set-ready).
@@ -103,7 +109,42 @@ export type Plan = { allAssigned: boolean; nodes: PlanRow[] }
 // (the endpoint uses 409 to signal "not all assigned" but still returns rows).
 export const getDeployPlan = async (id: string): Promise<Plan> => {
   const resp = await fetch(`/api/v1/clusters/${encodeURIComponent(id)}/deploy/plan`)
-  return (await resp.json()) as Plan
+  const body = (await resp.json()) as Plan & { message?: string }
+  // A refusal (for example a BMC password to re-enter) has no rows.
+  if (!Array.isArray(body.nodes)) {
+    throw new Error(body.message ?? `${resp.status} ${resp.statusText}`)
+  }
+  return body
+}
+
+// deployBanner is the overall-result line of the deploy progress card; null
+// while the deploy is running or its status is unknown (an older driver).
+export const deployBanner = (
+  d: Pick<Deploy, 'status' | 'statusReason'>,
+): { type: 'error' | 'warning' | 'positive'; title: string; text: string } | null => {
+  switch (d.status) {
+    case 'failed':
+      return {
+        type: 'error',
+        title: 'Deployment failed',
+        text:
+          (d.statusReason ?? 'A node failed.') +
+          ' Fix the cause, then deploy the cluster again.',
+      }
+    case 'cancelled':
+      return {
+        type: 'warning',
+        title: 'Deployment cancelled',
+        text: 'Cancelled by the operator. Deploy the cluster again to restart it.',
+      }
+    case 'done':
+      return {
+        type: 'positive',
+        title: 'All nodes installed',
+        text: 'Every node finished applying its snapshot.',
+      }
+  }
+  return null
 }
 
 const throwOnError = async (resp: Response): Promise<unknown> => {

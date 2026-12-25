@@ -142,15 +142,22 @@ func ParseXLSX(r io.Reader) (ImportResult, error) {
 // ImportMany creates all machines from an ImportResult, returning how many
 // were created and appending any per-row create errors.
 func (s *Store) ImportMany(res ImportResult) (created int, errs []RowError) {
+	ids, errs := s.ImportAll(res)
+	return len(ids), errs
+}
+
+// ImportAll is ImportMany that returns the ids of the machines it created.
+func (s *Store) ImportAll(res ImportResult) (ids []string, errs []RowError) {
 	errs = res.Errors
 	for i, in := range res.Machines {
-		if _, err := s.Create(in); err != nil {
+		m, err := s.Create(in)
+		if err != nil {
 			errs = append(errs, RowError{Row: i + 2, Message: err.Error()})
 			continue
 		}
-		created++
+		ids = append(ids, m.ID)
 	}
-	return created, errs
+	return ids, errs
 }
 
 // CSVTemplate is a ready-to-fill import template.

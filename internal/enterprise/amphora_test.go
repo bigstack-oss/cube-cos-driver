@@ -87,7 +87,7 @@ func advisorInstall() InstallParams {
 // refuses and states the cost, rather than leaving an origin LB in ERROR.
 func TestPreflightRefusesWhenAmphoraeDoNotFit(t *testing.T) {
 	m, mc := newTestMgr(t, capacityScript("topology SINGLE", "flavor m1.amphora 1 1024 20", "fit 2"))
-	m.Start("cl1", "advisor", "10.32.10.140", "pw", advisorInstall(), false, false, nil)
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw", advisorInstall(), false, false, true, nil, nil)
 	waitState(t, m, "cl1", "advisor", "error")
 	in, _ := m.Status("cl1", "advisor")
 	for _, want := range []string{"3 new load balancer(s)", "m1.amphora (1 vCPU, 1024 MB RAM, 20 GB disk) = 3 amphorae", "fits 2"} {
@@ -103,7 +103,7 @@ func TestPreflightRefusesWhenAmphoraeDoNotFit(t *testing.T) {
 // ACTIVE_STANDBY doubles the amphorae per load balancer.
 func TestPreflightCountsTwoAmphoraePerLBUnderActiveStandby(t *testing.T) {
 	m, _ := newTestMgr(t, capacityScript("topology ACTIVE_STANDBY", "flavor m1.amphora 1 1024 20", "fit 5"))
-	m.Start("cl1", "advisor", "10.32.10.140", "pw", advisorInstall(), false, false, nil)
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw", advisorInstall(), false, false, true, nil, nil)
 	waitState(t, m, "cl1", "advisor", "error")
 	in, _ := m.Status("cl1", "advisor")
 	if !strings.Contains(in.Steps[0].Err, "= 6 amphorae") {
@@ -113,7 +113,7 @@ func TestPreflightCountsTwoAmphoraePerLBUnderActiveStandby(t *testing.T) {
 
 func TestPreflightPassesWhenAmphoraeFit(t *testing.T) {
 	m, _ := newTestMgr(t, capacityScript("topology SINGLE", "flavor m1.amphora 1 1024 20", "fit 3"))
-	m.Start("cl1", "advisor", "10.32.10.140", "pw", advisorInstall(), false, false, nil)
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw", advisorInstall(), false, false, true, nil, nil)
 	waitState(t, m, "cl1", "advisor", "done")
 }
 
@@ -122,7 +122,7 @@ func TestPreflightNeedsNoAmphoraeWhenEveryLBIsUp(t *testing.T) {
 	pre := advisorLBPrefix("appfw")
 	m, _ := newTestMgr(t, capacityScript("topology SINGLE", "flavor m1.amphora 1 1024 20", "fit 0",
 		"lb "+pre+"cube-advisor ACTIVE", "lb "+pre+"cube-advisor-web-10-0-0-10 ACTIVE", "lb "+pre+"cube-advisor-web-10-0-0-11 ACTIVE"))
-	m.Start("cl1", "advisor", "10.32.10.140", "pw", advisorInstall(), false, false, nil)
+	m.StartLab("cl1", "advisor", "192.0.2.140", "pw", advisorInstall(), false, false, true, nil, nil)
 	waitState(t, m, "cl1", "advisor", "done")
 }
 

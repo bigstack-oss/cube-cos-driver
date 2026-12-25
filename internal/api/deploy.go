@@ -247,6 +247,10 @@ func (h *deployHandlers) plan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "cluster %s not found", id)
 		return
 	}
+	if errors.Is(err, inventory.ErrPasswordUnreadable) {
+		writeError(w, http.StatusConflict, "%v", err)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "%v", err)
 		return
@@ -279,6 +283,10 @@ func (h *deployHandlers) start(w http.ResponseWriter, r *http.Request) {
 	nodes, rows, allAssigned, master, err := h.buildNodes(id)
 	if errors.Is(err, storage.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "cluster %s not found", id)
+		return
+	}
+	if errors.Is(err, inventory.ErrPasswordUnreadable) {
+		writeError(w, http.StatusConflict, "deploy refused: %v", err)
 		return
 	}
 	if err != nil {
@@ -315,6 +323,19 @@ func (h *deployHandlers) start(w http.ResponseWriter, r *http.Request) {
 	if len(nodes) == 0 {
 		writeError(w, http.StatusBadRequest, "no matching nodes to deploy")
 		return
+	}
+	// Refuse an install disk the server does not have or that is too small,
+	// before anything is power-cycled.
+	for _, n := range nodes {
+		m, merr := h.machines.Get(n.MachineID)
+		if merr != nil {
+			writeError(w, http.StatusInternalServerError, "%v", merr)
+			return
+		}
+		if derr := m.CheckOSDisk(n.OSDisk); derr != nil {
+			writeError(w, http.StatusBadRequest, "deploy refused: node %s: %v — assign the server again", n.Hostname, derr)
+			return
+		}
 	}
 	// Reject a config that would render an invalid static address (an enabled
 	// interface with an IP but no/zero netmask → 0.0.0.0), which leaves the node
@@ -528,6 +549,10 @@ func (h *deployHandlers) startInspect(w http.ResponseWriter, r *http.Request) {
 	labels := map[string]string{}
 	for _, id := range req.IDs {
 		addr, user, pass, cerr := h.machines.Credentials(id)
+		if errors.Is(cerr, inventory.ErrPasswordUnreadable) {
+			writeError(w, http.StatusConflict, "%v", cerr)
+			return
+		}
 		if cerr != nil {
 			continue
 		}

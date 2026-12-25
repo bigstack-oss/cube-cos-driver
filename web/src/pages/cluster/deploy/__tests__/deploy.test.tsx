@@ -2,7 +2,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { Deploy } from '../../../../api/deploy'
+import { Deploy, deployBanner, getDeployPlan } from '../../../../api/deploy'
 import { DeployModal } from '../DeployModal'
 import { DeployProgress } from '../DeployProgress'
 
@@ -10,6 +10,18 @@ const fetchMock = vi.fn()
 beforeEach(() => {
   fetchMock.mockReset()
   vi.stubGlobal('fetch', fetchMock)
+})
+
+describe('getDeployPlan', () => {
+  it('throws the message of a refusal that has no rows', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({ message: 're-enter the BMC password for server srv-1: unreadable' }),
+        { status: 409 },
+      ),
+    )
+    await expect(getDeployPlan('c1')).rejects.toThrow(/re-enter the BMC password for server srv-1/)
+  })
 })
 
 describe('DeployModal', () => {
@@ -97,7 +109,61 @@ describe('DeployModal', () => {
   })
 })
 
+describe('deployBanner', () => {
+  it('is silent while running and for a driver without a status', () => {
+    expect(deployBanner({ status: 'running' })).toBeNull()
+    expect(deployBanner({})).toBeNull()
+  })
+
+  it('carries the reason of a failed deploy', () => {
+    const b = deployBanner({
+      status: 'failed',
+      statusReason: 'master cube-1 failed (APPLY_FAILED): boom',
+    })
+    expect(b?.type).toBe('error')
+    expect(b?.title).toBe('Deployment failed')
+    expect(b?.text).toContain('master cube-1 failed (APPLY_FAILED): boom')
+  })
+
+  it('tells cancelled and done apart', () => {
+    expect(deployBanner({ status: 'cancelled' })?.title).toBe('Deployment cancelled')
+    expect(deployBanner({ status: 'done' })?.type).toBe('positive')
+  })
+})
+
 describe('DeployProgress', () => {
+  it('shows the overall result and the peers of a failed master as failed', async () => {
+    const node = (hostname: string, errCode: string, message: string) => ({
+      hostname,
+      machineId: hostname,
+      state: 'error' as const,
+      errCode,
+      message,
+      updatedAt: '',
+      light1: 'green' as const,
+      light2: 'red' as const,
+      phase: 'error' as const,
+    })
+    const deploy: Deploy = {
+      clusterId: 'c1',
+      startedAt: '2026-12-25T00:00:00Z',
+      status: 'failed',
+      statusReason: 'master cube-1 failed (APPLY_FAILED): boom',
+      nodes: {
+        'cube-1': node('cube-1', 'APPLY_FAILED', 'boom'),
+        'cube-2': node('cube-2', 'MASTER_FAILED', 'master cube-1 failed (APPLY_FAILED)'),
+      },
+    }
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(deploy), { status: 200 }))
+    render(<DeployProgress clusterId="c1" />)
+    await waitFor(() => expect(screen.getByText('Deployment failed')).toBeTruthy())
+    expect(screen.getByText(/Fix the cause, then deploy the cluster again/).textContent).toContain(
+      'master cube-1 failed (APPLY_FAILED): boom',
+    )
+    expect(screen.getByText('MASTER_FAILED')).toBeTruthy()
+    expect(screen.queryByText('Wait for master')).toBeNull()
+  })
+
   it('renders per-node state, preflight, and error message', async () => {
     const deploy: Deploy = {
       clusterId: 'c1',

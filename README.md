@@ -99,7 +99,8 @@ docker run -d --name cube-cos-driver --restart unless-stopped \
 | `PXE_ROOT` + `-v <pxe-grub-dir>:/pxe` | Directory holding the PXE server's `grub.cfg`. The driver lists its entries as boot images and, during a deploy, points the default at the picked one, then restores it. Required to deploy to real servers: with it unset there is no image picker and a deploy is refused (HTTP 409 naming `PXE_ROOT`); only `--simulate` runs without it. A folder with no readable `grub.cfg` is reported in the start-up log and a deploy is refused the same way. |
 | `-v …:/var/lib/cube-cos-driver` | Data: clusters, snapshots, hardware pool and the key that encrypts BMC passwords. Keep it across upgrades. |
 | `ENTERPRISE_DIR` (optional) | Folder with the enterprise module install files; default `<data-dir>/enterprise`. Mount it into the container if it lives elsewhere. |
-| `SNAPSHOT_SECRET_KEY` (optional) | Supplies the BMC-password key instead of the auto-generated `<data-dir>/.secret-key`. |
+| `SNAPSHOT_SECRET_KEY` (optional) | Supplies the BMC-password key instead of the auto-generated `<data-dir>/.secret-key`. Keep it the same across restarts: with another key the stored passwords are unreadable (see Hardware inventory). |
+| `DEPLOY_PREFLIGHT_TIMEOUT`, `DEPLOY_RESTORE_TIMEOUT`, `DEPLOY_REBOOT_TIMEOUT`, `DEPLOY_APPLY_TIMEOUT` (optional) | Time a node may stay in one deploy step with no progress before it fails: default `30m`, `90m`, `30m`, `2h`. |
 
 ### Check it is up
 
@@ -176,6 +177,31 @@ power the servers off: they stay on in whatever state they reached, and a server
 that was being imaged may not boot. Power them off from the BMC if needed:
 `ipmitool -I lanplus -H <bmc> -U <user> -P <password> chassis power off`.
 
+**Result and time limits.** The deployment card shows the overall result:
+running, failed, cancelled or done. A deploy is failed as soon as one node
+fails. When the master fails, every node that was not done is failed with
+`MASTER_FAILED` and a message naming the master, instead of waiting for it.
+Once its installer has checked in, a node that makes no progress in one step
+for longer than that step's limit fails with `PF_TIMEOUT` (preflight, 30
+minutes), `RESTORE_TIMEOUT` (90 minutes), `REBOOT_TIMEOUT` (30 minutes) or
+`APPLY_TIMEOUT` (2 hours). The limits are far above a normal install (about
+32 minutes end to end for one node); raise one with its `DEPLOY_*_TIMEOUT`
+variable for unusually slow hardware. A manual deploy is not timed while it
+waits for **Next**. A failed node is final: fix the cause and deploy the
+cluster again.
+
+**Install disk.** Assigning a server and starting a deploy both refuse an
+install disk that is empty, is not in the server's hardware inventory, or is
+smaller than 32 GiB, and say which node and disk. The 32 GiB is a floor
+against a wrong pick such as a boot module; it is not the size an image
+needs. A deploy that is refused for a disk assigned with an older driver
+needs the server assigned again.
+
+**Redeploying some nodes** is API only: `POST /api/v1/clusters/{id}/deploy`
+with `hostnames`. When the list leaves out the master, the nodes are not held
+for it and apply against the cluster's running master; that master must be up
+(see `docs/api.md`).
+
 Two binaries are built (`make all`): `bin/cube-cos-driver` (server) and
 `bin/phone-home-agent` (ships in the CubeCOS image). For demos without
 hardware, run the server with `--simulate` to use a fake executor.
@@ -184,8 +210,15 @@ hardware, run the server with `--simulate` to use a fake executor.
 
 The **Hardware** page (left nav) maintains a global pool of machines keyed by
 their BMC (IPMI/Redfish). Add a machine with its BMC address / username /
-password, then **Fetch** to read hardware facts (CPU, memory, NICs, disks,
-PCIe cards, serial) — Redfish first, IPMI FRU fallback. This is the
+password; the driver contacts the BMC and reads the hardware facts (CPU,
+memory, NICs, disks, PCIe cards, serial) — Redfish first, IPMI FRU fallback —
+before it saves. **Fetch** on a row reads them again. **Import from file**
+stores the rows without contacting the BMCs and then reads each server's
+hardware in the background; the **Status** column shows `Reading hardware…`,
+then `Ready`, or the reason the fetch failed. A server can be assigned to a
+node only once it is `Ready`: without an inventory the driver could not
+recognise the server when its installer checks in. The assign dialog lists
+the servers that are not selectable, each with the reason. This is the
 foundation for the zero-touch install roadmap (`docs/roadmap.md`): registered
 hardware is later appointed to cluster nodes and driven over IPMI.
 
@@ -194,6 +227,19 @@ from `SNAPSHOT_SECRET_KEY` (env) or `--secret-key-file`; if neither is set, a
 key file is auto-generated at `<data-dir>/.secret-key` (0600). API responses
 never return the password — only a `hasPassword` flag. Note the UI itself has
 no authentication yet, so run it on a trusted/isolated management network.
+
+Back the key up with the data directory. At start the driver tries the key on
+the stored passwords. If they cannot be decrypted it logs one line that
+starts with `ERROR secret key`, naming the servers and the cause (key file
+missing, key file replaced, or `SNAPSHOT_SECRET_KEY` changed), and keeps
+running: the servers show `BMC password unreadable` in the Status column, and
+deploy, fetch and inspect for them answer `re-enter the BMC password for
+server <label>`. When the key file is missing and passwords are stored, the
+driver does not write a new one at start, so the original can be put back. To
+recover, either restore the original key and restart the driver, or edit
+each server and enter its BMC password again. The first password saved that
+way writes a new key file; the other servers stay unreadable until theirs
+is entered too.
 
 ### pxeserver mode
 
@@ -224,7 +270,8 @@ minutes it fails with `PXE_TIMEOUT`.
 
 Every flag also has an env var: `PORT`, `DATA_DIR`, `EXPORT_DIR`,
 `SECRET_KEY_FILE`, `SIMULATE`, `ADVERTISE`, `PXE_ROOT`, `ENTERPRISE_DIR`,
-`AGENT_BINARY`.
+`AGENT_BINARY`. Env only: `SNAPSHOT_SECRET_KEY` and the four
+`DEPLOY_*_TIMEOUT` step limits.
 
 ## Development
 

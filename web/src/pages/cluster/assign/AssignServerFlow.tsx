@@ -10,6 +10,7 @@ import {
   Machine,
   NIC,
   osEligibleDisks,
+  unassignableReason,
 } from '../../../model/machine'
 import { NodeConfig } from '../../../model/types'
 import { Select } from '../../../components/form/Select'
@@ -44,6 +45,15 @@ export const AssignServerFlow = (props: AssignServerFlowProps) => {
   // machine is selectable (a same-cluster duplicate is flagged, not blocked).
   const selectable = useMemo(
     () => machines.filter((m) => m.fetchState === 'ok' && m.inventory),
+    [machines],
+  )
+
+  // Servers that cannot be picked yet, each with the reason.
+  const blocked = useMemo(
+    () =>
+      machines
+        .map((m) => ({ m, why: unassignableReason(m) }))
+        .filter((b) => b.why),
     [machines],
   )
 
@@ -85,8 +95,9 @@ export const AssignServerFlow = (props: AssignServerFlowProps) => {
         <div className="flex flex-col gap-y-4">
           {selectable.length === 0 ? (
             <p className="primary-body3">
-              No fetched machines available. Add a machine on the Hardware page
-              and run <strong>Fetch</strong> first.
+              No server with a hardware inventory is available. On the
+              Hardware page, add a server or press <strong>Fetch</strong> on
+              one that is listed.
             </p>
           ) : (
             <Select<string>
@@ -98,6 +109,18 @@ export const AssignServerFlow = (props: AssignServerFlowProps) => {
               }))}
               onChange={setMachineId}
             />
+          )}
+          {blocked.length > 0 && (
+            <div className="flex flex-col gap-y-1">
+              <span className="secondary-body5 text-functional-text-light">
+                Not selectable until fixed on the Hardware page:
+              </span>
+              <ul className="secondary-body5 list-inside list-disc text-functional-text-light">
+                {blocked.map(({ m, why }) => (
+                  <li key={m.id}>{`${m.label} — ${why}`}</li>
+                ))}
+              </ul>
+            </div>
           )}
           {machine?.inventory && (
             <p className="secondary-body4 text-functional-text-light">

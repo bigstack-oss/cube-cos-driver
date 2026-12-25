@@ -16,6 +16,69 @@ import (
 
 var ErrNotFound = errors.New("machine not found")
 
+// ErrPasswordUnreadable: the stored BMC password does not decrypt with the
+// driver's current key.
+var ErrPasswordUnreadable = errors.New("the stored BMC password cannot be decrypted with the driver's current key")
+
+// view is the API form of a record, with the unreadable-password flag.
+func (s *Store) view(r *record) Machine {
+	m := r.toMachine()
+	if r.PasswordEnc != "" {
+		if _, err := s.box.Decrypt(r.PasswordEnc); err != nil {
+			m.PasswordUnreadable = true
+		}
+	}
+	return m
+}
+
+// encrypt seals a password, first putting a held key on disk: a value sealed
+// with a key that is only in memory would be lost at the next start.
+func (s *Store) encrypt(password string) (string, error) {
+	if err := s.box.Persist(); err != nil {
+		return "", err
+	}
+	return s.box.Encrypt(password)
+}
+
+// Unreadable returns the labels of the machines whose stored password the
+// current key cannot decrypt.
+func (s *Store) Unreadable() []string {
+	machines, err := s.List()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, m := range machines {
+		if m.PasswordUnreadable {
+			out = append(out, m.Label)
+		}
+	}
+	return out
+}
+
+// HasEncrypted reports whether dir holds a machine record with a stored
+// password. A missing dir holds none.
+func HasEncrypted(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		var r record
+		if json.Unmarshal(data, &r) == nil && r.PasswordEnc != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // Store persists machine records under <dir> with encrypted passwords.
 type Store struct {
 	dir string
@@ -98,7 +161,7 @@ func (s *Store) Create(in Input) (Machine, error) {
 		FetchState: FetchIdle,
 	}
 	if in.Password != nil && *in.Password != "" {
-		enc, err := s.box.Encrypt(*in.Password)
+		enc, err := s.encrypt(*in.Password)
 		if err != nil {
 			return Machine{}, err
 		}
@@ -107,7 +170,7 @@ func (s *Store) Create(in Input) (Machine, error) {
 	if err := s.writeRecord(r); err != nil {
 		return Machine{}, err
 	}
-	return r.toMachine(), nil
+	return s.view(r), nil
 }
 
 func (s *Store) Update(id string, in Input) (Machine, error) {
@@ -124,7 +187,7 @@ func (s *Store) Update(id string, in Input) (Machine, error) {
 		if *in.Password == "" {
 			r.PasswordEnc = ""
 		} else {
-			enc, err := s.box.Encrypt(*in.Password)
+			enc, err := s.encrypt(*in.Password)
 			if err != nil {
 				return Machine{}, err
 			}
@@ -134,7 +197,7 @@ func (s *Store) Update(id string, in Input) (Machine, error) {
 	if err := s.writeRecord(r); err != nil {
 		return Machine{}, err
 	}
-	return r.toMachine(), nil
+	return s.view(r), nil
 }
 
 func (s *Store) Delete(id string) error {
@@ -149,7 +212,7 @@ func (s *Store) Get(id string) (Machine, error) {
 	if err != nil {
 		return Machine{}, err
 	}
-	return r.toMachine(), nil
+	return s.view(r), nil
 }
 
 func (s *Store) List() ([]Machine, error) {
@@ -167,7 +230,7 @@ func (s *Store) List() ([]Machine, error) {
 		if err != nil {
 			continue
 		}
-		machines = append(machines, r.toMachine())
+		machines = append(machines, s.view(r))
 	}
 	sort.Slice(machines, func(i, j int) bool { return machines[i].Label < machines[j].Label })
 	return machines, nil
@@ -182,7 +245,7 @@ func (s *Store) Credentials(id string) (address, username, password string, err 
 	if r.PasswordEnc != "" {
 		password, err = s.box.Decrypt(r.PasswordEnc)
 		if err != nil {
-			return "", "", "", fmt.Errorf("decrypt password: %w", err)
+			return "", "", "", fmt.Errorf("re-enter the BMC password for server %s: %w", r.Label, ErrPasswordUnreadable)
 		}
 	}
 	return r.BMC.Address, r.BMC.Username, password, nil
@@ -249,7 +312,7 @@ func (s *Store) Assign(id, clusterID, hostname, osDisk string) (Machine, error) 
 	if err := s.writeRecord(target); err != nil {
 		return Machine{}, err
 	}
-	return target.toMachine(), nil
+	return s.view(target), nil
 }
 
 // Unassign clears all of a machine's node bindings.
@@ -263,7 +326,7 @@ func (s *Store) Unassign(id string) (Machine, error) {
 	if err := s.writeRecord(r); err != nil {
 		return Machine{}, err
 	}
-	return r.toMachine(), nil
+	return s.view(r), nil
 }
 
 // migrateAssignments folds a legacy single Assignment into the list in place.

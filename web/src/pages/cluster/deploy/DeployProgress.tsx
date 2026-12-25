@@ -1,10 +1,16 @@
 // Live per-node deploy progress, polled while any node is still stepping.
-import { CosButton, CosModal, CosTag } from '@cube-frontend/ui-library'
+import {
+  CosButton,
+  CosInlineNotification,
+  CosModal,
+  CosTag,
+} from '@cube-frontend/ui-library'
 import { useEffect, useRef, useState } from 'react'
 import {
   advanceStep,
   cancelDeploy,
   Deploy,
+  deployBanner,
   DeployState,
   getDeployStatus,
   isTerminal,
@@ -220,6 +226,7 @@ export const DeployProgress = (props: DeployProgressProps) => {
     a.hostname.localeCompare(b.hostname),
   )
   const anyActive = nodes.some((n) => !isTerminal(n.state))
+  const banner = deployBanner(deploy)
 
   return (
     <div className="flex flex-col gap-y-3 rounded-md border border-functional-border-divider p-4">
@@ -238,6 +245,15 @@ export const DeployProgress = (props: DeployProgressProps) => {
           </CosButton>
         )}
       </div>
+      {banner && (
+        <CosInlineNotification
+          type={banner.type}
+          title={banner.title}
+          isClosable={false}
+        >
+          {banner.text}
+        </CosInlineNotification>
+      )}
       {confirmCancel && (
         <CosModal
           isOpen

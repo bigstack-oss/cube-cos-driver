@@ -82,7 +82,10 @@ export const ImportMachinesModal = (props: ImportMachinesModalProps) => {
                   result.errors
                     .map((e) => `row ${e.row} (${e.message})`)
                     .join(', ')
-                : '.')}
+                : '.') +
+              (result.created
+                ? ' Their hardware is being read in the background; a server can be assigned once its status is Ready.'
+                : '')}
           </CosInlineNotification>
         )}
         {error && (

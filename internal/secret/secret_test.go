@@ -88,3 +88,57 @@ func TestExplicitKeyString(t *testing.T) {
 		t.Fatal("expected error for short key")
 	}
 }
+
+func TestOpenHoldsKeyUntilPersist(t *testing.T) {
+	keyFile := filepath.Join(t.TempDir(), ".secret-key")
+	box, missing, err := Open("", keyFile, true)
+	if err != nil || !missing || !box.Held() {
+		t.Fatalf("Open hold: missing=%v held=%v err=%v", missing, box != nil && box.Held(), err)
+	}
+	if _, err := os.Stat(keyFile); !os.IsNotExist(err) {
+		t.Fatalf("key file written while held: %v", err)
+	}
+	enc, err := box.Encrypt("pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := box.Persist(); err != nil || box.Held() {
+		t.Fatalf("Persist: held=%v err=%v", box.Held(), err)
+	}
+	again, missing, err := Open("", keyFile, true)
+	if err != nil || missing {
+		t.Fatalf("reopen: missing=%v err=%v", missing, err)
+	}
+	if got, err := again.Decrypt(enc); err != nil || got != "pw" {
+		t.Fatalf("decrypt with the persisted key: %q %v", got, err)
+	}
+}
+
+func TestPersistNeverReplacesAKeyFile(t *testing.T) {
+	keyFile := filepath.Join(t.TempDir(), ".secret-key")
+	box, _, err := Open("", keyFile, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	if err := os.WriteFile(keyFile, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := box.Persist(); err != ErrKeyFileExists {
+		t.Fatalf("Persist over a restored key file: %v", err)
+	}
+	if b, _ := os.ReadFile(keyFile); string(b) != orig {
+		t.Fatal("restored key file was replaced")
+	}
+}
+
+func TestOpenWithoutHoldWritesKeyFile(t *testing.T) {
+	keyFile := filepath.Join(t.TempDir(), ".secret-key")
+	box, missing, err := Open("", keyFile, false)
+	if err != nil || missing || box.Held() {
+		t.Fatalf("Open: missing=%v err=%v", missing, err)
+	}
+	if fi, err := os.Stat(keyFile); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("key file: %v", err)
+	}
+}

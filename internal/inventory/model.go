@@ -2,6 +2,12 @@
 // hardware facts, and persists them with encrypted credentials.
 package inventory
 
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
 type BMC struct {
 	Address  string `json:"address"`
 	Username string `json:"username"`
@@ -87,15 +93,18 @@ const (
 
 // Machine is the API-facing view: no password, HasPassword computed.
 type Machine struct {
-	ID          string       `json:"id"`
-	Label       string       `json:"label"`
-	BMC         BMC          `json:"bmc"`
-	HasPassword bool         `json:"hasPassword"`
-	Inventory   *Inventory   `json:"inventory,omitempty"`
-	FetchState  FetchState   `json:"fetchState"`
-	FetchError  string       `json:"fetchError,omitempty"`
-	Assignment  *Assignment  `json:"assignment,omitempty"` // primary (first) — back-compat
-	Assignments []Assignment `json:"assignments,omitempty"`
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	BMC         BMC    `json:"bmc"`
+	HasPassword bool   `json:"hasPassword"`
+	// PasswordUnreadable: a password is stored but the driver's current key
+	// cannot decrypt it; it has to be entered again.
+	PasswordUnreadable bool         `json:"passwordUnreadable,omitempty"`
+	Inventory          *Inventory   `json:"inventory,omitempty"`
+	FetchState         FetchState   `json:"fetchState"`
+	FetchError         string       `json:"fetchError,omitempty"`
+	Assignment         *Assignment  `json:"assignment,omitempty"` // primary (first) — back-compat
+	Assignments        []Assignment `json:"assignments,omitempty"`
 }
 
 // record is the on-disk form; the password is stored encrypted.
@@ -139,4 +148,50 @@ func fetchStateOr(s FetchState) FetchState {
 		return FetchIdle
 	}
 	return s
+}
+
+// MinOSDiskBytes is the smallest install disk the driver accepts. It is a floor
+// that catches an obviously wrong pick (a boot DOM, a USB stick), not the size
+// a CubeCOS image needs: the installer has no published minimum.
+const MinOSDiskBytes int64 = 32 << 30
+
+// ErrNoInventory: the server's hardware has not been read yet.
+var ErrNoInventory = errors.New("no hardware inventory")
+
+// diskKey is the name a disk is compared by: lower case, without /dev/.
+func diskKey(name string) string {
+	return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(name)), "/dev/")
+}
+
+// CheckOSDisk reports why osDisk cannot be this machine's install disk: the
+// machine has no inventory, the name is empty or not one of the inventory's
+// disks, or the disk is smaller than MinOSDiskBytes. A disk of unknown size
+// passes. The name matches with or without /dev/; a disk the inventory lists
+// without a name matches by its model.
+func (m Machine) CheckOSDisk(osDisk string) error {
+	if m.Inventory == nil {
+		return fmt.Errorf("server %s has %w — fetch its hardware first", m.Label, ErrNoInventory)
+	}
+	want := diskKey(osDisk)
+	if want == "" {
+		return fmt.Errorf("no install disk is set for server %s", m.Label)
+	}
+	for _, d := range m.Inventory.Disks {
+		name := d.Name
+		if name == "" {
+			name = d.Model
+		}
+		if diskKey(name) != want {
+			continue
+		}
+		if d.SizeBytes > 0 && d.SizeBytes < MinOSDiskBytes {
+			return fmt.Errorf("install disk %q of server %s is %.1f GiB, smaller than the %d GiB minimum",
+				osDisk, m.Label, float64(d.SizeBytes)/(1<<30), MinOSDiskBytes>>30)
+		}
+		return nil
+	}
+	if len(m.Inventory.Disks) == 0 {
+		return fmt.Errorf("install disk %q cannot be checked: the inventory of server %s lists no disks — run Inspect on it", osDisk, m.Label)
+	}
+	return fmt.Errorf("install disk %q is not in the inventory of server %s", osDisk, m.Label)
 }

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   createMachine,
   deleteMachine,
+  fetchMachineHardware,
   getInspectStatus,
   InspectStatus,
   listMachines,
@@ -10,7 +11,12 @@ import {
   updateMachine,
 } from '../../api/machines'
 import { ImagePicker } from '../../components/ImagePicker'
-import { formatBytes, Machine, MachineInput } from '../../model/machine'
+import {
+  formatBytes,
+  hardwareStatus,
+  Machine,
+  MachineInput,
+} from '../../model/machine'
 import { ImportMachinesModal } from './ImportMachinesModal'
 import { MachineDetails } from './MachineDetails'
 import { MachineModal } from './MachineModal'
@@ -139,6 +145,23 @@ export const HardwarePage = () => {
     }
   }, [inspects, refreshInspects, refresh])
 
+  // An import or a Fetch reads hardware in the background: poll until done.
+  useEffect(() => {
+    if (!machines.some((m) => m.fetchState === 'fetching')) return
+    const t = setInterval(refresh, 2000)
+    return () => clearInterval(t)
+  }, [machines, refresh])
+
+  const handleFetch = async (id: string) => {
+    try {
+      await fetchMachineHardware(id)
+      setError('')
+      await refresh()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
   const toggle = (id: string) =>
     setSelected((s) => {
       const n = new Set(s)
@@ -229,9 +252,33 @@ export const HardwarePage = () => {
         <Table.Column label="Memory" property="memory" />
         <Table.Column label="NICs" property="nics" />
         <Table.Column label="Disks" property="disks" />
+        <Table.Column label="Status" property="id">
+          {(_: string, row: MachineRow) => {
+            const st = hardwareStatus(row.machine)
+            return (
+              <span
+                title={st.text}
+                className={`secondary-body5 ${st.ok ? 'text-functional-text-light' : 'text-status-negative'}`}
+              >
+                {st.text}
+              </span>
+            )
+          }}
+        </Table.Column>
         <Table.Column label="Actions" property="id" fitContent>
           {(_: string, row: MachineRow) => (
             <div className="flex gap-x-1">
+              <CosButton
+                type="ghost"
+                size="sm"
+                disabled={
+                  row.machine.fetchState === 'fetching' ||
+                  !!row.machine.passwordUnreadable
+                }
+                onClick={() => handleFetch(row.id)}
+              >
+                Fetch
+              </CosButton>
               <CosButton
                 type="ghost"
                 size="sm"

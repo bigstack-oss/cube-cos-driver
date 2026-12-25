@@ -36,6 +36,13 @@ type Config struct {
 	// AnchorRetryWait is the wait between them. 0 = 5 and 2 s.
 	AnchorAttempts  int
 	AnchorRetryWait time.Duration
+	// PreflightTimeout, RestoreTimeout, RebootTimeout and ApplyTimeout bound how
+	// long a node may stay in one step with no progress once its installer has
+	// checked in. 0 = 30 min, 90 min, 30 min and 2 h.
+	PreflightTimeout time.Duration
+	RestoreTimeout   time.Duration
+	RebootTimeout    time.Duration
+	ApplyTimeout     time.Duration
 }
 
 func (c Config) withDefaults() Config {
@@ -65,6 +72,18 @@ func (c Config) withDefaults() Config {
 	}
 	if c.AnchorRetryWait <= 0 {
 		c.AnchorRetryWait = 2 * time.Second
+	}
+	if c.PreflightTimeout <= 0 {
+		c.PreflightTimeout = 30 * time.Minute
+	}
+	if c.RestoreTimeout <= 0 {
+		c.RestoreTimeout = 90 * time.Minute
+	}
+	if c.RebootTimeout <= 0 {
+		c.RebootTimeout = 30 * time.Minute
+	}
+	if c.ApplyTimeout <= 0 {
+		c.ApplyTimeout = 2 * time.Hour
 	}
 	return c
 }
@@ -126,6 +145,16 @@ type Manager struct {
 	gateFails map[string]map[string]int
 	// logf writes the log lines tests read back.
 	logf func(format string, a ...any)
+	// onStop are run by StopAll after the deploys have stopped.
+	onStop []func()
+}
+
+// OnStop registers fn to run at the end of StopAll: other background work of
+// the process that must be over before its data dir goes away.
+func (m *Manager) OnStop(fn func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onStop = append(m.onStop, fn)
 }
 
 type bootResetScope struct {
@@ -1310,6 +1339,10 @@ func (m *Manager) Start(clusterID string, nodes []Node, master string, verifyTar
 			m.authorizeGatesLocked(clusterID, all, gateStageRestore)
 			m.authorizeGatesLocked(clusterID, all, gateStageReboot)
 			m.authorizeGatesLocked(clusterID, masterN, gateStageApply)
+			if len(masterN) == 0 {
+				// The master is not in this run: nothing to wait for.
+				m.authorizeGatesLocked(clusterID, all, gateStageApply)
+			}
 			m.flushGatesAsync(clusterID, all)
 			m.mu.Unlock()
 		}
@@ -1369,6 +1402,11 @@ func (m *Manager) Start(clusterID string, nodes []Node, master string, verifyTar
 			m.runGateReconciler(ctx, clusterID)
 		}()
 	}
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		m.runWatchdog(ctx, d)
+	}()
 	return m.snapshot(clusterID)
 }
 
@@ -1609,6 +1647,12 @@ func (m *Manager) StopAll() {
 	case <-done:
 	case <-time.After(5 * time.Second): // don't hang teardown on a stuck goroutine
 	}
+	m.mu.Lock()
+	hooks := append([]func(){}, m.onStop...)
+	m.mu.Unlock()
+	for _, fn := range hooks {
+		fn()
+	}
 }
 
 // Status returns the current deploy (loading from disk if not in memory).
@@ -1661,6 +1705,7 @@ func deriveNodeFields(d *Deploy) {
 // manual Next gate). Must run under the manager lock.
 func (m *Manager) deriveDeployFields(d *Deploy) {
 	d.CanAdvance = m.canAdvance(d)
+	d.Status, d.StatusReason = deployStatus(d)
 }
 
 // set mutates a node's deploy record under lock and persists it. A node in
@@ -1687,6 +1732,9 @@ func (m *Manager) set(clusterID, hostname string, fn func(*NodeDeploy)) bool {
 			logSafe(clusterID), logSafe(hostname), logSafe(string(nd.ErrCode)))
 		m.wg.Add(1)
 		go m.resetBootDisk(d, hostname)
+	}
+	if nd.State == StateError && hostname == d.Master {
+		m.failPeersLocked(d)
 	}
 	return true
 }
@@ -2282,8 +2330,7 @@ func (m *Manager) canAdvance(d *Deploy) bool {
 	case StepReboot: // -> apply-master: every node rebooted + checked in
 		return allReached(d, 5) // >= checked-in/waiting
 	case StepApplyMaster: // -> apply-rest: the master finished applying
-		nd := d.Nodes[d.Master]
-		return d.Master == "" || (nd != nil && nd.State == StateDone)
+		return !masterInRun(d) || d.Nodes[d.Master].State == StateDone
 	case StepApplyRest: // -> set-ready: every node finished applying
 		return allReached(d, 7) // all done
 	}
@@ -2360,8 +2407,7 @@ func (m *Manager) CheckIn(clusterID, hostname string) (hold bool) {
 	if d == nil {
 		return false
 	}
-	masterDone := d.Master == "" || (d.Nodes[d.Master] != nil && d.Nodes[d.Master].State == StateDone)
-	hold = hostname != d.Master && !masterDone
+	hold = !applyGateOpenLocked(d, hostname)
 	if nd := d.Nodes[hostname]; nd != nil {
 		switch nd.State {
 		case StateRestoring, StateRebooting, StateNetbooting, StateImaging, StateImaged, StateWaiting, StateCheckedIn:

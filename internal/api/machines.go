@@ -20,6 +20,7 @@ type machineHandlers struct {
 	discoverer discovery.Discoverer
 	mgr        *orchestrator.Manager // to mark inspect-boots complete (may be nil)
 	inflight   sync.Map              // id -> struct{}, guards concurrent fetch
+	bg         sync.WaitGroup        // background import fetches
 }
 
 type machineInput struct {
@@ -220,7 +221,12 @@ func (m *machineHandlers) update(w http.ResponseWriter, r *http.Request) {
 	// A blank password on edit means "keep the stored one" — verify with it.
 	password := strOrEmpty(in.BMC.Password)
 	if password == "" {
-		if _, _, sp, cerr := m.store.Credentials(id); cerr == nil {
+		_, _, sp, cerr := m.store.Credentials(id)
+		if errors.Is(cerr, inventory.ErrPasswordUnreadable) {
+			writeError(w, http.StatusConflict, "%v", cerr)
+			return
+		}
+		if cerr == nil {
 			password = sp
 		}
 	}
@@ -280,6 +286,10 @@ func (m *machineHandlers) fetch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "machine %s not found", id)
 		return
 	}
+	if errors.Is(err, inventory.ErrPasswordUnreadable) {
+		writeError(w, http.StatusConflict, "%v", err)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "%v", err)
 		return
@@ -320,7 +330,22 @@ func (m *machineHandlers) assign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "clusterId and hostname are required")
 		return
 	}
-	machine, err := m.store.Assign(id, body.ClusterID, body.Hostname, body.OSDisk)
+	machine, err := m.store.Get(id)
+	if errors.Is(err, inventory.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "machine %s not found", id)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	// A server with no inventory can never be matched to its check-in, and a
+	// wrong install disk is found only once the server is being wiped.
+	if err := machine.CheckOSDisk(body.OSDisk); err != nil {
+		writeError(w, http.StatusBadRequest, "node %s: %v", body.Hostname, err)
+		return
+	}
+	machine, err = m.store.Assign(id, body.ClusterID, body.Hostname, body.OSDisk)
 	if errors.Is(err, inventory.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "machine %s not found", id)
 		return
@@ -379,11 +404,56 @@ func (m *machineHandlers) importFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, errs := m.store.ImportMany(res)
+	ids, errs := m.store.ImportAll(res)
+	m.fetchImported(ids)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"created": created,
-		"errors":  errs,
+		"created":  len(ids),
+		"fetching": len(ids),
+		"errors":   errs,
 	})
+}
+
+// importFetchers is how many imported servers have their hardware read at once.
+const importFetchers = 4
+
+// fetchImported reads the hardware of freshly imported machines in the
+// background, a few at a time. Each shows fetchState fetching until its turn
+// is over; one that fails keeps the error and can be fetched again.
+func (m *machineHandlers) fetchImported(ids []string) {
+	var queue []string
+	for _, id := range ids {
+		if _, running := m.inflight.LoadOrStore(id, struct{}{}); running {
+			continue
+		}
+		if err := m.store.SetFetchState(id, inventory.FetchFetching, ""); err != nil {
+			m.inflight.Delete(id)
+			continue
+		}
+		queue = append(queue, id)
+	}
+	if len(queue) == 0 {
+		return
+	}
+	work := make(chan string, len(queue))
+	for _, id := range queue {
+		work <- id
+	}
+	close(work)
+	for i := 0; i < min(importFetchers, len(queue)); i++ {
+		m.bg.Add(1)
+		go func() {
+			defer m.bg.Done()
+			for id := range work {
+				address, username, password, err := m.store.Credentials(id)
+				if err != nil {
+					m.inflight.Delete(id)
+					_ = m.store.SetFetchState(id, inventory.FetchError, err.Error())
+					continue
+				}
+				m.runFetch(id, discovery.Target{Address: address, Username: username, Password: password})
+			}
+		}()
+	}
 }
 
 func (m *machineHandlers) importTemplate(w http.ResponseWriter, r *http.Request) {

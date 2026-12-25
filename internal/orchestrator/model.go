@@ -75,11 +75,14 @@ type NodePreflight struct {
 }
 
 type NodeDeploy struct {
-	Hostname  string            `json:"hostname"`
-	MachineID string            `json:"machineId"`
-	State     State             `json:"state"`
-	Message   string            `json:"message,omitempty"`
-	ErrCode   ErrCode           `json:"errCode,omitempty"`
+	Hostname  string  `json:"hostname"`
+	MachineID string  `json:"machineId"`
+	State     State   `json:"state"`
+	Message   string  `json:"message,omitempty"`
+	ErrCode   ErrCode `json:"errCode,omitempty"`
+	// FailedIn is the state a node was in when the driver failed it because
+	// the master failed.
+	FailedIn  State             `json:"failedIn,omitempty"`
 	Preflight []PreflightResult `json:"preflight,omitempty"`
 	// InstallerPreflight is the pre-restore fabric-validation result (nil until
 	// the installer agent reports).
@@ -105,7 +108,7 @@ type NodeDeploy struct {
 	// hours off, which silently killed the timestamp-based filter this replaced).
 	// 0 means the SEL was empty at capture (clean clear) → consider all records.
 	SELAnchor uint16 `json:"selAnchor,omitempty"`
-	UpdatedAt string  `json:"updatedAt"`
+	UpdatedAt string `json:"updatedAt"`
 	// Derived, read-only view for the UI (filled by snapshot()).
 	Light1   Light       `json:"light1"`
 	Light2   Light       `json:"light2"`
@@ -159,7 +162,7 @@ func (nd *NodeDeploy) lights() (Light, Light) {
 	if nd.State == StateError {
 		// A post-reboot apply failure is red on light 2 (light 1 already
 		// passed). Everything earlier (BMC/PXE/preflight) is red on light 1.
-		if strings.HasPrefix(string(nd.ErrCode), "APPLY_") {
+		if strings.HasPrefix(string(nd.ErrCode), "APPLY_") || pipelineRank(nd.FailedIn) >= 5 {
 			return LightGreen, LightRed
 		}
 		return LightRed, LightOff
@@ -252,12 +255,13 @@ func (nd *NodeDeploy) progress(isMaster, setReadyActive, setReadyDone bool) []Ph
 
 	if nd.State == StateError {
 		ec := string(nd.ErrCode)
+		failedRank := pipelineRank(nd.FailedIn)
 		switch {
-		case strings.HasPrefix(ec, "APPLY_"):
+		case strings.HasPrefix(ec, "APPLY_"), failedRank >= 5:
 			pre.Status, res.Status, reb.Status, app.Status = CellDone, CellDone, CellDone, CellError
-		case strings.HasPrefix(ec, "REBOOT_"):
+		case strings.HasPrefix(ec, "REBOOT_"), failedRank == 4:
 			pre.Status, res.Status, reb.Status = CellDone, CellDone, CellError
-		case strings.HasPrefix(ec, "RESTORE_"):
+		case strings.HasPrefix(ec, "RESTORE_"), failedRank == 3:
 			pre.Status, res.Status = CellDone, CellError
 		default: // BMC_/PXE_/PF_ — failed before restore
 			pre.Status = CellError
@@ -304,9 +308,23 @@ func bootArmed(s State) bool {
 	return false
 }
 
+// DeployStatus is the overall result of a deploy, derived from its nodes.
+type DeployStatus string
+
+const (
+	DeployRunning   DeployStatus = "running"   // no node failed, not all done
+	DeployFailed    DeployStatus = "failed"    // a node is in error
+	DeployDone      DeployStatus = "done"      // every node is done
+	DeployCancelled DeployStatus = "cancelled" // stopped by the operator
+)
+
 type Deploy struct {
 	ClusterID string `json:"clusterId"`
 	StartedAt string `json:"startedAt"`
+	// Status and StatusReason (computed) are the overall result and, when it
+	// is failed or cancelled, the node and code behind it.
+	Status       DeployStatus `json:"status"`
+	StatusReason string       `json:"statusReason,omitempty"`
 	// Master is the node whose FTS must complete before others apply.
 	Master string                 `json:"master"`
 	Nodes  map[string]*NodeDeploy `json:"nodes"` // by hostname
