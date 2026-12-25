@@ -2,7 +2,13 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { Deploy, deployBanner, getDeployPlan } from '../../../../api/deploy'
+import {
+  cancelImpact,
+  Deploy,
+  deployBanner,
+  getDeployPlan,
+  NodeDeploy,
+} from '../../../../api/deploy'
 import { DeployModal } from '../DeployModal'
 import { DeployProgress } from '../DeployProgress'
 
@@ -228,6 +234,69 @@ describe('deployBanner', () => {
     expect(deployBanner({ status: 'cancelled' })?.title).toBe('Deployment cancelled')
     expect(deployBanner({ status: 'done' })?.type).toBe('positive')
   })
+
+  it('keeps the plain cancelled line when every node was stopped', () => {
+    const b = deployBanner({
+      status: 'cancelled',
+      statusReason: 'cancelled by the operator',
+      nodes: { 'cube-1': stopNode('cube-1', { errCode: 'CANCELLED' }) },
+    })
+    expect(b).toEqual({
+      type: 'warning',
+      title: 'Deployment cancelled',
+      text: 'Cancelled by the operator. Deploy the cluster again to restart it.',
+    })
+  })
+
+  it('names the nodes a cancel did not stop', () => {
+    const b = deployBanner({
+      status: 'cancelled',
+      statusReason:
+        'cancelled by the operator — restore not stopped, still running on cube-1; may not have been stopped: cube-2',
+      nodes: {
+        'cube-1': stopNode('cube-1', {
+          errCode: 'CANCELLED_TOO_LATE',
+          restoreAfterStop: 'running',
+        }),
+        'cube-2': stopNode('cube-2', { errCode: 'CANCELLED', restoreAfterStop: 'possible' }),
+      },
+    })
+    expect(b?.type).toBe('error')
+    expect(b?.title).toBe('Deployment cancelled, 1 server was not stopped')
+    expect(b?.text).toBe(
+      'Cancelled by the operator — restore not stopped, still running on cube-1; may not have been stopped: cube-2. Deploy the cluster again to restart it.',
+    )
+  })
+})
+
+const stopNode = (hostname: string, over: Partial<NodeDeploy>): NodeDeploy => ({
+  hostname,
+  machineId: hostname,
+  state: 'error',
+  updatedAt: '',
+  light1: 'red',
+  light2: 'off',
+  phase: 'error',
+  ...over,
+})
+
+describe('cancelImpact', () => {
+  it('sorts nodes into not stopped, maybe, and the rest', () => {
+    const live = (hostname: string, state: NodeDeploy['state'], gates?: number[]) =>
+      stopNode(hostname, { state, gates, phase: 'preflight-net' })
+    const impact = cancelImpact({
+      nodes: {
+        n6: live('n6', 'applying', [1, 2, 3]),
+        n1: live('n1', 'restoring', [1, 2]),
+        n2: live('n2', 'preflight-ok', [1, 2]),
+        n3: live('n3', 'preflight-ok'), // manual mode: no go yet
+        n4: live('n4', 'preflighting', [1, 2]),
+        n5: live('n5', 'done', [1, 2, 3]),
+        n7: stopNode('n7', { restoreAfterStop: 'running' }),
+      },
+    })
+    expect(impact).toEqual({ notStopped: ['n1', 'n6'], maybe: ['n2'] })
+  })
 })
 
 describe('DeployProgress', () => {
@@ -367,7 +436,97 @@ describe('DeployProgress', () => {
     expect(screen.getByText(/back to disk/)).toBeTruthy()
     expect(cancelPosts()).toHaveLength(0)
 
+    // Every node can still be stopped: no warning about late nodes.
+    expect(screen.queryByText(/will not stop these servers/)).toBeNull()
+    expect(screen.queryByText(/may not stop these servers/)).toBeNull()
+
     await user.click(screen.getByRole('button', { name: 'Cancel deployment' }))
     await waitFor(() => expect(cancelPosts()).toHaveLength(1))
+  })
+
+  it('lists in the cancel dialog the nodes a cancel will not stop', async () => {
+    const user = userEvent.setup()
+    const live = (hostname: string, state: NodeDeploy['state'], gates: number[]) =>
+      stopNode(hostname, { state, gates, phase: 'preflight-net' })
+    const deploy: Deploy = {
+      clusterId: 'c1',
+      startedAt: '2026-12-26T00:00:00Z',
+      status: 'running',
+      nodes: {
+        'cube-1': live('cube-1', 'restoring', [1, 2, 3]),
+        'cube-2': live('cube-2', 'preflight-ok', [1, 2]),
+        'cube-3': live('cube-3', 'preflighting', [1, 2]),
+      },
+    }
+    fetchMock.mockImplementation(
+      async () => new Response(JSON.stringify(deploy), { status: 200 }),
+    )
+    render(<DeployProgress clusterId="c1" />)
+    await waitFor(() => expect(screen.getByText('cube-1')).toBeTruthy())
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    expect(screen.getByText('A cancel will not stop these servers')).toBeTruthy()
+    const late = screen.getByText(/Already restoring or later: cube-1\./)
+    expect(late.textContent).toContain('Treat these servers as wiped')
+    expect(late.textContent).not.toContain('cube-2')
+    expect(screen.getByText('A cancel may not stop these servers')).toBeTruthy()
+    const maybe = screen.getByText(/The go to restore is already given: cube-2\./)
+    expect(maybe.textContent).not.toContain('cube-3')
+    // Still the operator's call.
+    expect(screen.getByRole('button', { name: 'Cancel deployment' })).toBeTruthy()
+  })
+
+  it('shows a late cancel in full and keeps polling until the restore ends', async () => {
+    const message =
+      'deploy cancelled by operator; the restore had already started on this server: its disks are being overwritten and that cannot be stopped from the driver — treat the server as wiped'
+    const late = (over: Partial<NodeDeploy>): Deploy => ({
+      clusterId: 'c1',
+      startedAt: '2026-12-26T00:00:00Z',
+      status: 'cancelled',
+      statusReason: 'cancelled by the operator — restore not stopped, still running on cube-1',
+      nodes: {
+        'cube-1': stopNode('cube-1', {
+          errCode: 'CANCELLED_TOO_LATE',
+          stoppedIn: 'restoring',
+          restoreAfterStop: 'running',
+          message,
+          progress: [
+            { name: 'preflight', status: 'done' },
+            { name: 'restore', status: 'active' },
+            { name: 'reboot', status: 'pending' },
+            { name: 'apply', status: 'pending' },
+          ],
+          ...over,
+        }),
+      },
+    })
+    let doc = late({})
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify(doc), { status: 200 }))
+    render(<DeployProgress clusterId="c1" />)
+    await waitFor(() =>
+      expect(screen.getByText('Deployment cancelled, 1 server was not stopped')).toBeTruthy(),
+    )
+    expect(screen.getByText('CANCELLED_TOO_LATE')).toBeTruthy()
+    const msg = screen.getByText(message)
+    expect(msg.className).not.toContain('truncate')
+    expect(screen.getByTitle('Preflight: done')).toBeTruthy()
+    expect(screen.getByTitle('Restore: active')).toBeTruthy()
+
+    // The installer reports restore-done later: the card picks it up by itself.
+    const done = `${message}; the restore has now finished: the installer is now waiting and will not boot the new system`
+    doc = late({
+      restoreAfterStop: 'done',
+      message: done,
+      progress: [
+        { name: 'preflight', status: 'done' },
+        { name: 'restore', status: 'done' },
+        { name: 'reboot', status: 'pending' },
+        { name: 'apply', status: 'pending' },
+      ],
+    })
+    await waitFor(() => expect(screen.getByTitle('Restore: done')).toBeTruthy(), {
+      timeout: 4000,
+    })
+    expect(screen.getByText(done)).toBeTruthy()
   })
 })

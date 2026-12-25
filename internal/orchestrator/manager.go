@@ -233,6 +233,7 @@ func (m *Manager) RecoverInterrupted() []string {
 			if bootArmed(nd.State) {
 				m.interrupted[id] = append(m.interrupted[id], nd.Hostname)
 			}
+			nd.StoppedIn, nd.RestoreAfterStop = nd.State, restoreAfterStop(nd.State, nd.Gates)
 			nd.Message = interruptedMsg
 			if afterPreflight(nd.State) {
 				// Its disk is already being written: leave its go records.
@@ -241,6 +242,7 @@ func (m *Manager) RecoverInterrupted() []string {
 				m.unrestored[id] = append(m.unrestored[id], nd.Hostname)
 				nd.Gates, nd.GateAck = nil, nil
 			}
+			nd.Message = withStopNote(nd.Message, nd.RestoreAfterStop)
 			nd.State = StateError
 			nd.ErrCode = ErrInterrupted
 			nd.UpdatedAt = nowUTC()
@@ -1444,6 +1446,9 @@ func (m *Manager) selAnchor(ctx context.Context, n Node, cleared bool) uint16 {
 	return 0
 }
 
+// cancelledMsg starts the message of every node a cancel stopped.
+const cancelledMsg = "deploy cancelled by operator"
+
 func (m *Manager) Cancel(clusterID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1456,11 +1461,22 @@ func (m *Manager) Cancel(clusterID string) {
 	// error/cancelled; the PXE-restore watcher then fires (booted() is true once
 	// every node is terminal).
 	if d := m.deploys[clusterID]; d != nil {
-		stopped, resets := 0, 0
+		stopped, late, unsure, resets := 0, 0, 0, 0
 		var revoke []Node
 		for _, nd := range d.Nodes {
 			if nd.State != StateDone && nd.State != StateError {
-				stopped++
+				// A restore that has started goes on: the installer has read its go.
+				nd.StoppedIn, nd.RestoreAfterStop = nd.State, restoreAfterStop(nd.State, nd.Gates)
+				nd.ErrCode = ErrCancelled
+				switch nd.RestoreAfterStop {
+				case RestoreRunning, RestoreFinished:
+					late++
+					nd.ErrCode = ErrCancelledTooLate
+				case RestorePossible:
+					unsure++
+				default:
+					stopped++
+				}
 				// The gates go too: an installer that already checked in reads
 				// them from its BMC and does not ask the driver again.
 				if n, ok := m.nodes[clusterID][nd.Hostname]; ok && m.gate != nil && len(nd.Gates) > 0 {
@@ -1473,15 +1489,14 @@ func (m *Manager) Cancel(clusterID string) {
 					go m.resetBootDisk(d, nd.Hostname)
 				}
 				nd.State = StateError
-				nd.ErrCode = ErrCancelled
-				nd.Message = "deploy cancelled by operator"
+				nd.Message = withStopNote(cancelledMsg, nd.RestoreAfterStop)
 				nd.UpdatedAt = nowUTC()
 			}
 		}
 		m.persistLocked(d)
 		m.revokeGates(d, revoke)
-		log.Printf("orchestrator: deploy %s cancelled by operator: %d node(s) stopped, setting the boot device back to disk on %d, removing the gate records of %d",
-			logSafe(clusterID), stopped, resets, len(revoke))
+		m.logf("orchestrator: deploy %s cancelled by operator: %d node(s) stopped, %d already restoring or later (not stopped), %d with the go to restore (may not be stopped), setting the boot device back to disk on %d, removing the gate records of %d",
+			logSafe(clusterID), stopped, late, unsure, resets, len(revoke))
 	}
 }
 
@@ -1857,7 +1872,7 @@ func (m *Manager) pollSEL(ctx context.Context, clusterID string, nodes []Node) {
 		for _, n := range nodes {
 			if !terminal(m.state(clusterID, n.Hostname)) {
 				allTerminal = false
-			} else if !waitReady || n.Hostname != master {
+			} else if (!waitReady || n.Hostname != master) && !m.restoreOpen(clusterID, n.Hostname) {
 				continue // nothing left to learn from this node
 			}
 			s, err := m.sel.Observe(ctx, n, anchor[n.Hostname])
@@ -2063,6 +2078,9 @@ func (m *Manager) PreflightProgress(clusterID, hostname string) {
 // strip can show restore-complete (green) and reboot (yellow) distinctly instead
 // of a single opaque "restoring".
 func (m *Manager) RestoreDone(clusterID, hostname string) {
+	if m.restoreDoneAfterStop(clusterID, hostname) {
+		return
+	}
 	m.set(clusterID, hostname, func(nd *NodeDeploy) {
 		// Advance from anywhere in the preflight-passed → restoring window. The
 		// node gates on the restore go via its BMC SEL, so it can reach restore
@@ -2109,6 +2127,69 @@ func (m *Manager) RestoreDone(clusterID, hostname string) {
 			}
 		}()
 	}
+}
+
+// Node-message suffixes for a restore that ended on a node already stopped.
+const (
+	restoreEndedNote   = "; the restore has now finished"
+	restoreRanNote     = "; this server was not stopped: its restore ran and has finished, its disks have been overwritten — treat the server as wiped"
+	installerWaitsNote = ": the installer is now waiting and will not boot the new system"
+	installerGoesNote  = ": the server keeps its go records and goes on to boot the new system"
+)
+
+// restoreDoneAfterStop records that the installer of a node the driver had
+// stopped at restoring, or with the go to restore, finished its restore. The
+// node stays in error; nothing is released. False for any other node.
+func (m *Manager) restoreDoneAfterStop(clusterID, hostname string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d := m.deploys[clusterID]
+	if d == nil {
+		// After a driver restart the record is on disk only.
+		var err error
+		if d, err = m.store.Load(clusterID); err != nil || d.Nodes == nil {
+			return false
+		}
+	}
+	nd := d.Nodes[hostname]
+	if nd == nil || nd.State != StateError || nd.RestoreAfterStop == "" {
+		return false // not stopped, or stopped before it had a go to restore
+	}
+	if nd.RestoreAfterStop == RestoreFinished {
+		return true
+	}
+	note := restoreEndedNote
+	if nd.RestoreAfterStop != RestoreRunning {
+		note = restoreRanNote
+	}
+	if len(nd.Gates) > 0 {
+		note += installerGoesNote
+	} else {
+		note += installerWaitsNote
+	}
+	if nd.ErrCode == ErrCancelled {
+		nd.ErrCode = ErrCancelledTooLate
+	}
+	nd.RestoreAfterStop = RestoreFinished
+	nd.Message += note
+	nd.UpdatedAt = nowUTC()
+	m.persistLocked(d)
+	m.logf("orchestrator: deploy %s: %s finished its restore after it was stopped (%s), the node stays failed",
+		logSafe(clusterID), logSafe(hostname), logSafe(string(nd.ErrCode)))
+	return true
+}
+
+// restoreOpen reports whether a stopped node's restore may still be running.
+func (m *Manager) restoreOpen(clusterID, hostname string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d := m.deploys[clusterID]
+	if d == nil {
+		return false
+	}
+	nd := d.Nodes[hostname]
+	return nd != nil && nd.State == StateError &&
+		(nd.RestoreAfterStop == RestoreRunning || nd.RestoreAfterStop == RestorePossible)
 }
 
 // ApplyStarted marks the OS-phase agent up and applying: the reboot completed

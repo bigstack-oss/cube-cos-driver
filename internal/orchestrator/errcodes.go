@@ -37,6 +37,8 @@ const (
 	ErrMasterFailed ErrCode = "MASTER_FAILED"
 
 	ErrCancelled ErrCode = "CANCELLED" // deploy cancelled by the operator
+	// Cancelled after the node's restore had started: its disks are overwritten.
+	ErrCancelledTooLate ErrCode = "CANCELLED_TOO_LATE"
 	// The driver restarted while the deploy was running; it is not resumed.
 	ErrInterrupted ErrCode = "DRIVER_RESTARTED"
 

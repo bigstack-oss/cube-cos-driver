@@ -323,7 +323,7 @@ Deploy fields:
 | Field | Meaning |
 |---|---|
 | `status` | Overall result, derived from the nodes: `running`; `failed` as soon as a node is in `error` (the cluster can no longer complete; other nodes may still be working); `cancelled` after a cancel; `done` when every node is `done`. `cluster set_ready` is tracked apart, in `setReadyDone`. |
-| `statusReason` | With `failed` or `cancelled`: the node and code behind it, for example `master cube-1 failed (APPLY_FAILED): ...`. Omitted otherwise. |
+| `statusReason` | With `failed` or `cancelled`: the node and code behind it, for example `master cube-1 failed (APPLY_FAILED): ...`. It ends with the nodes whose restore the stop did not reach, by `restoreAfterStop`: `cancelled by the operator — restore not stopped, still running on cube-1; disks already overwritten on cube-2; may not have been stopped: cube-3`. Omitted otherwise. |
 | `master` | The node that applies first; the others wait for it. |
 | `verifyTargets` | Control addresses checked from the driver once every node is `done`. |
 | `clusterReady`, `verify` | Result of that check. `verify` is absent until it has run. |
@@ -339,6 +339,8 @@ Node fields:
 | `state` | See the state list below. |
 | `message`, `errCode` | Set on `error`. `errCode` is also set while a preflight is failing. Omitted when empty. |
 | `failedIn` | With `MASTER_FAILED`: the state the node was in when the master failed. |
+| `stoppedIn` | The state the node was in when the driver stopped it: a cancel, `MASTER_FAILED`, a time limit, or a driver restart. Omitted for a node that failed on its own report. |
+| `restoreAfterStop` | Set when the stop did not, or may not, keep the server's disks from being overwritten. `running`: stopped in `restoring`, the installer goes on. `done`: the restore had finished before the stop, or the installer reported restore-done after it. `possible`: stopped in `preflight-ok` with the go to restore already written; the installer may have read it. Omitted when the stop came in time. |
 | `preflight` | Checks the OS-phase agent reported with `agents/report`. |
 | `installerPreflight` | The installer's network preflight: link carrier, clock skew and the ping matrix. |
 | `rekickSeq` | Counts preflight re-runs asked for this node. |
@@ -346,7 +348,7 @@ Node fields:
 | `selAnchor` | The BMC event-log record this deploy counts from. |
 | `light1`, `light2` | `off`, `yellow`, `green` or `red`: the network preflight gate and the apply gate. |
 | `phase` | `boot`, `preflight-net`, `time`, `wait-for-master`, `applying`, `done` or `error`. |
-| `progress` | Cells `preflight`, `restore`, `reboot`, `apply`, plus `set-ready` on the master; each `pending`, `active`, `done` or `error`. |
+| `progress` | Cells `preflight`, `restore`, `reboot`, `apply`, plus `set-ready` on the master; each `pending`, `active`, `done` or `error`. A node stopped in `restoring` shows `preflight` `done` and `restore` `active`, then `restore` `done` once its installer reports restore-done (`RESTORE_TIMEOUT` keeps `restore` `error` until then). |
 
 Empty optional fields are omitted from the response.
 
@@ -395,7 +397,8 @@ the PXE server before the installer checks in, and under `--simulate`.
 | `APPLY_FAILED` | The snapshot apply failed. |
 | `APPLY_TIMEOUT` | No progress within the apply limit (2 hours): in `applying`, or in `checked-in` / `waiting-controller` once nothing holds the node. |
 | `MASTER_FAILED` | The master is in `error`, so this node cannot join the cluster. Set on every node that was not yet `done`; the message names the master and its code. |
-| `CANCELLED` | The deploy was cancelled. |
+| `CANCELLED` | The deploy was cancelled and the node was stopped. With `restoreAfterStop: possible` it may not have been; see the cancel limits. |
+| `CANCELLED_TOO_LATE` | The deploy was cancelled after this node's restore had started or finished. The node is final like any cancelled node, but the server's disks are overwritten: treat it as wiped. |
 | `DRIVER_RESTARTED` | The driver restarted while the deploy was running. The deploy is not resumed. |
 | `INTERNAL` | Driver error. |
 
@@ -417,13 +420,15 @@ A node the driver fails this way, or with `MASTER_FAILED`, is final like any
 other failed node. If it had not begun to restore, its gate records are
 removed from its BMC as on a cancel, so it does not go on to restore; a node
 that was already restoring or later keeps its records, finishes what it was
-doing, and gets no apply gate.
+doing, and gets no apply gate. Its `stoppedIn` and `restoreAfterStop` say so,
+and its `message` ends as described under the cancel limits.
 
 ### `POST /api/v1/clusters/{id}/deploy/cancel`
 
 Stops the driver's work on the deploy and marks every node that is not `done`
-or `error` as `error` with `errCode: CANCELLED`. `200 {"message": "cancelled"}`
-at once, also when the cluster has no deploy.
+or `error` as `error` with `errCode: CANCELLED`, or `CANCELLED_TOO_LATE` for a
+node in `restoring` or later. `200 {"message": "cancelled"}` at once, also
+when the cluster has no deploy.
 
 A cancelled or failed node is final for that deploy. No report or request
 from the node changes it, gives it a green light or writes it a gate; a
@@ -435,15 +440,49 @@ does not go on to restore. If the BMC does not confirm that, the node's
 node again.
 
 Limits. An installer that has already read its go record when the cancel
-arrives still restores: after a cancel, check the server console, or power the
-servers off if in doubt. An installer agent from an older image does not know
-`stop` and holds only through the record removal. A node that failed is final
-for that deploy as well; a new deploy is needed to install it.
+arrives no longer asks the driver and still restores: the OS disk is
+overwritten and the data disks are wiped. Its go records are removed like
+those of any cancelled node, so after the restore it waits at its reboot step
+and never boots the new system. The node is still final; the deploy document
+says what happened to the server:
+
+| Node state at the cancel | `errCode` | `restoreAfterStop` | `message` after `deploy cancelled by operator` |
+|---|---|---|---|
+| before `preflight-ok`, or `preflight-ok` with no restore gate in `gates` (manual mode before `step/next`) | `CANCELLED` | omitted | nothing |
+| `preflight-ok` with the restore gate in `gates` | `CANCELLED` | `possible` | `; this server already had its go to restore and may not have been stopped — check its console` |
+| `restoring` | `CANCELLED_TOO_LATE` | `running` | `; the restore had already started on this server: its disks are being overwritten and that cannot be stopped from the driver — treat the server as wiped` |
+| `rebooting` or later | `CANCELLED_TOO_LATE` | `done` | `; the restore had already finished on this server: its disks have been overwritten — treat the server as wiped` |
+
+The driver shows `restoring` once the installer has asked for its green light
+with the restore gate readable on its BMC, and the installer reads the gate
+right after that request. In `preflight-ok` the gate may be written but not
+read yet, so the removal can still win: the driver cannot tell and says so.
+
+When the installer of a `running` or `possible` node reports restore-done (in
+band, or in the BMC event log while the driver still reads it), the node stays
+`error`, `restoreAfterStop` becomes `done`, a `CANCELLED` node becomes
+`CANCELLED_TOO_LATE`, and `message` gains `; the restore has now finished: the
+installer is now waiting and will not boot the new system`. The request is
+answered with `"proceed": false`. A restore-done for any other stopped node
+changes nothing.
+
+The driver log line of a cancel counts the three groups: `... cancelled by
+operator: 2 node(s) stopped, 1 already restoring or later (not stopped), 0
+with the go to restore (may not be stopped), ...`.
+
+After a cancel, check the server console, or power the servers off if in
+doubt. An installer agent from an older image does not know `stop` and holds
+only through the record removal. A node that failed is final for that deploy
+as well; a new deploy is needed to install it.
 
 A driver restart ends a deploy the same way (`DRIVER_RESTARTED`). At start-up
 the driver removes the go records of the nodes that had not begun to restore.
 A node that was restoring or later keeps its records and may finish by itself;
-its `message` says it was already installing when the driver restarted.
+its `message` says it was already installing when the driver restarted, and
+`stoppedIn`, `restoreAfterStop` and the end of `message` follow the table
+above. Because such a node, like one failed with `MASTER_FAILED` or a time
+limit, keeps its go records, a later restore-done adds `: the server keeps its
+go records and goes on to boot the new system` instead.
 
 The servers stay powered on. For each node that was already set to boot from
 the network and whose installed system is not up yet, the driver then sets the

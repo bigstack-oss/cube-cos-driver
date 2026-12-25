@@ -9,6 +9,8 @@ import { useEffect, useRef, useState } from 'react'
 import {
   advanceStep,
   cancelDeploy,
+  cancelImpact,
+  restoreOpen,
   Deploy,
   deployBanner,
   DeployState,
@@ -204,9 +206,11 @@ export const DeployProgress = (props: DeployProgressProps) => {
     // plus set_ready not yet finished.
     const allDone = nodes.length > 0 && nodes.every((n) => n.state === 'done')
     const setReadyRunning = allDone && !deploy?.setReadyDone
+    // A stopped node whose restore still runs reports once more when it ends.
     const active =
       (nodes.length > 0 && nodes.some((n) => !isTerminal(n.state))) ||
-      setReadyRunning
+      setReadyRunning ||
+      nodes.some(restoreOpen)
     if (active && !pollRef.current) {
       pollRef.current = setInterval(refresh, 1500)
     } else if (!active && pollRef.current) {
@@ -228,6 +232,7 @@ export const DeployProgress = (props: DeployProgressProps) => {
   )
   const anyActive = nodes.some((n) => !isTerminal(n.state))
   const banner = deployBanner(deploy)
+  const impact = cancelImpact(deploy)
 
   return (
     <div className="flex flex-col gap-y-3 rounded-md border border-functional-border-divider p-4">
@@ -268,13 +273,33 @@ export const DeployProgress = (props: DeployProgressProps) => {
           }}
           onCloseClick={() => setConfirmCancel(false)}
         >
-          <p className="secondary-body4">
-            The driver stops this deployment and sets each server&apos;s boot
-            device back to disk. The servers stay powered on in whatever state
-            they reached; a server that was being imaged may not boot. To
-            power them off, use each server&apos;s BMC (web console, or{' '}
-            <code>ipmitool chassis power off</code>).
-          </p>
+          <div className="flex flex-col gap-y-3">
+            <p className="secondary-body4">
+              The driver stops this deployment and sets each server&apos;s boot
+              device back to disk. The servers stay powered on in whatever state
+              they reached; a server that was being imaged may not boot. To
+              power them off, use each server&apos;s BMC (web console, or{' '}
+              <code>ipmitool chassis power off</code>).
+            </p>
+            {impact.notStopped.length > 0 && (
+              <CosInlineNotification
+                type="error"
+                title="A cancel will not stop these servers"
+                isClosable={false}
+              >
+                {`Already restoring or later: ${impact.notStopped.join(', ')}. The installer no longer asks the driver: the OS disk is overwritten and the data disks are wiped. Treat these servers as wiped.`}
+              </CosInlineNotification>
+            )}
+            {impact.maybe.length > 0 && (
+              <CosInlineNotification
+                type="warning"
+                title="A cancel may not stop these servers"
+                isClosable={false}
+              >
+                {`The go to restore is already given: ${impact.maybe.join(', ')}. If the installer has read it, the restore goes on. Check the console after the cancel.`}
+              </CosInlineNotification>
+            )}
+          </div>
         </CosModal>
       )}
       <PreflightReportModal
@@ -317,7 +342,7 @@ export const DeployProgress = (props: DeployProgressProps) => {
                   {n.errCode}
                 </CosTag>
               )}
-              {n.message && (
+              {n.message && !n.restoreAfterStop && (
                 <span
                   title={n.message}
                   className={`secondary-body5 max-w-[28rem] truncate ${n.state === 'error' ? 'text-status-negative' : 'text-functional-text-light'}`}
@@ -326,6 +351,12 @@ export const DeployProgress = (props: DeployProgressProps) => {
                 </span>
               )}
             </div>
+            {n.message && n.restoreAfterStop && (
+              // Not cut short: it says the server's disks are overwritten.
+              <p className="secondary-body5 ml-28 text-status-negative">
+                {n.message}
+              </p>
+            )}
             {n.preflight && n.preflight.length > 0 && (
               <div className="ml-28 flex flex-wrap gap-1">
                 {n.preflight.map((p, i) => (

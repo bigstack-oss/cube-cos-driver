@@ -4,7 +4,10 @@
 // interfaces so tests never touch a real BMC or node.
 package orchestrator
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 type State string
 
@@ -82,8 +85,14 @@ type NodeDeploy struct {
 	ErrCode   ErrCode `json:"errCode,omitempty"`
 	// FailedIn is the state a node was in when the driver failed it because
 	// the master failed.
-	FailedIn  State             `json:"failedIn,omitempty"`
-	Preflight []PreflightResult `json:"preflight,omitempty"`
+	FailedIn State `json:"failedIn,omitempty"`
+	// StoppedIn is the state a node was in when the driver stopped it: a
+	// cancel, a failure the driver declared, or a driver restart.
+	StoppedIn State `json:"stoppedIn,omitempty"`
+	// RestoreAfterStop is what the server's restore did although the node was
+	// stopped; empty when the stop came in time.
+	RestoreAfterStop RestoreAfterStop  `json:"restoreAfterStop,omitempty"`
+	Preflight        []PreflightResult `json:"preflight,omitempty"`
 	// InstallerPreflight is the pre-restore fabric-validation result (nil until
 	// the installer agent reports).
 	InstallerPreflight *NodePreflight `json:"installerPreflight,omitempty"`
@@ -114,6 +123,53 @@ type NodeDeploy struct {
 	Light2   Light       `json:"light2"`
 	Phase    Phase       `json:"phase"`
 	Progress []PhaseCell `json:"progress"`
+}
+
+// RestoreAfterStop says how far a stopped node's restore got or may get. A
+// stop does not reach an installer that has already read its go to restore.
+type RestoreAfterStop string
+
+const (
+	RestorePossible RestoreAfterStop = "possible" // had the go, may not have read it yet
+	RestoreRunning  RestoreAfterStop = "running"  // restore had started; not stopped
+	RestoreFinished RestoreAfterStop = "done"     // restore finished, before or after the stop
+)
+
+// restoreAfterStop classifies a node about to be stopped in state prev with
+// the gate ledger it has at that moment.
+func restoreAfterStop(prev State, gates []int) RestoreAfterStop {
+	switch {
+	case prev == StateRestoring:
+		return RestoreRunning
+	case afterPreflight(prev):
+		return RestoreFinished
+	case prev == StatePreflightOK && slices.Contains(gates, int(gateStageRestore)):
+		return RestorePossible
+	}
+	return ""
+}
+
+// Node-message suffixes for a stop that did not, or may not, come in time.
+const (
+	restoreRunningNote  = "; the restore had already started on this server: its disks are being overwritten and that cannot be stopped from the driver — treat the server as wiped"
+	restoreFinishedNote = "; the restore had already finished on this server: its disks have been overwritten — treat the server as wiped"
+	restorePossibleNote = "; this server already had its go to restore and may not have been stopped — check its console"
+)
+
+// withStopNote adds to msg what the stop could not undo.
+func withStopNote(msg string, r RestoreAfterStop) string {
+	note := ""
+	switch r {
+	case RestoreRunning:
+		note = restoreRunningNote
+	case RestoreFinished:
+		note = restoreFinishedNote
+	case RestorePossible:
+		note = restorePossibleNote
+	default:
+		return msg
+	}
+	return strings.TrimSuffix(msg, ".") + note
 }
 
 // PhaseCell is one segment of the per-node progress strip shown in the deploy
@@ -234,7 +290,8 @@ func pipelineRank(s State) int {
 // for the master a trailing set-ready cell (it runs cluster set_ready as the
 // final step). A cell is done once the pipeline is past it, active while in it,
 // and pending before. On error the failing cell is red and later cells stay
-// pending.
+// pending. A node stopped while restoring shows the restore as still active,
+// and as done once its installer reported it.
 func (nd *NodeDeploy) progress(isMaster, setReadyActive, setReadyDone bool) []PhaseCell {
 	cell := func(name string, activeRank, doneRank int) PhaseCell {
 		r := pipelineRank(nd.State)
@@ -256,15 +313,23 @@ func (nd *NodeDeploy) progress(isMaster, setReadyActive, setReadyDone bool) []Ph
 	if nd.State == StateError {
 		ec := string(nd.ErrCode)
 		failedRank := pipelineRank(nd.FailedIn)
+		if nd.StoppedIn != "" {
+			failedRank = pipelineRank(nd.StoppedIn)
+		}
 		switch {
 		case strings.HasPrefix(ec, "APPLY_"), failedRank >= 5:
 			pre.Status, res.Status, reb.Status, app.Status = CellDone, CellDone, CellDone, CellError
 		case strings.HasPrefix(ec, "REBOOT_"), failedRank == 4:
 			pre.Status, res.Status, reb.Status = CellDone, CellDone, CellError
-		case strings.HasPrefix(ec, "RESTORE_"), failedRank == 3:
+		case strings.HasPrefix(ec, "RESTORE_"):
 			pre.Status, res.Status = CellDone, CellError
+		case failedRank == 3: // stopped by the driver; the restore goes on
+			pre.Status, res.Status = CellDone, CellActive
 		default: // BMC_/PXE_/PF_ — failed before restore
 			pre.Status = CellError
+		}
+		if nd.RestoreAfterStop == RestoreFinished && failedRank < 4 {
+			pre.Status, res.Status = CellDone, CellDone
 		}
 	}
 	cells := []PhaseCell{pre, res, reb, app}

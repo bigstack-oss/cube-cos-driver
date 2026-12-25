@@ -168,9 +168,33 @@ driver removes the nodes' go records from their BMCs and answers a running
 installer so that it holds and does not restore the disk. A driver restart does
 the same for the nodes that had not begun to restore; a node that was already
 restoring or later is left to finish. A node that was cancelled or failed is
-final for that deploy: deploy the cluster again to install it. Limits: an
-installer that has already read its go record when the cancel arrives still
-restores, and an installer agent from an older image holds only through the
+final for that deploy: deploy the cluster again to install it.
+
+**A cancel can come too late.** An installer that has already read its go
+record no longer asks the driver, and a cancel does not reach it: the OS disk
+is overwritten and the data disks are wiped. With the go records gone the
+installer then waits at its reboot step and never boots the new system. The
+driver shows this instead of a stopped node:
+
+- A node cancelled in `restoring` or later gets `CANCELLED_TOO_LATE`, not
+  `CANCELLED`. Its message says the restore had already started, that the
+  disks are being overwritten and cannot be stopped from the driver, and to
+  treat the server as wiped. Its progress shows preflight passed and restore
+  running, then restore done once the installer reports it; the message then
+  adds that the installer is waiting and will not boot the new system.
+- A node cancelled in `preflight-ok` with its go to restore already written
+  keeps `CANCELLED`, and its message says it may not have been stopped and to
+  check the console. If its installer reports restore-done after all, the node
+  becomes `CANCELLED_TOO_LATE`.
+- The deployment card's result line names these nodes, the cancel dialog
+  lists them before you confirm, and the driver log counts them apart from
+  the stopped ones.
+- A node the driver fails (`MASTER_FAILED`, a time limit) or finds after a
+  restart in those states keeps its code and gets the same message, progress
+  and fields (`stoppedIn`, `restoreAfterStop`).
+
+In manual mode a node in `preflight-ok` has no go until **Next**, so a cancel
+there stops it. An installer agent from an older image holds only through the
 record removal. After a cancel, check the server console, or power the servers
 off if their disks must not be written. Cancel does not
 power the servers off: they stay on in whatever state they reached, and a server

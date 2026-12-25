@@ -336,7 +336,12 @@ func TestRestartRevokesGatesOfNodesNotYetRestoring(t *testing.T) {
 		if len(nd.Gates) != 0 || len(nd.GateAck) != 0 {
 			t.Fatalf("%s keeps its gate ledger: %v", h, nd.Gates)
 		}
-		if nd.ErrCode != ErrInterrupted || nd.Message != interruptedMsg {
+		// n1 had passed preflight with its go on the BMC: it may have gone on.
+		want := interruptedMsg
+		if h == "n1" {
+			want += restorePossibleNote
+		}
+		if nd.ErrCode != ErrInterrupted || nd.Message != want {
 			t.Fatalf("%s = %s %q", h, nd.ErrCode, nd.Message)
 		}
 	}
@@ -409,7 +414,7 @@ func TestRestartRevokeLeavesOwnedServersAlone(t *testing.T) {
 	if f2.cleared("n1") != 0 {
 		t.Fatal("the restart clean-up cleared a server another cluster's deploy owns")
 	}
-	if msg := restartedNode(t, m2, "n1").Message; msg != interruptedMsg {
+	if msg := restartedNode(t, m2, "n1").Message; msg != interruptedMsg+restorePossibleNote {
 		t.Fatalf("superseded clean-up changed the node message: %q", msg)
 	}
 }

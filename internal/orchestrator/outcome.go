@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -17,7 +18,7 @@ func masterInRun(d *Deploy) bool {
 // deployStatus derives the overall result of a deploy and its reason.
 func deployStatus(d *Deploy) (DeployStatus, string) {
 	var failed []string
-	done := len(d.Nodes) > 0
+	done, cancelled := len(d.Nodes) > 0, false
 	for host, nd := range d.Nodes {
 		if nd.State != StateDone {
 			done = false
@@ -25,8 +26,8 @@ func deployStatus(d *Deploy) (DeployStatus, string) {
 		if nd.State != StateError {
 			continue
 		}
-		if nd.ErrCode == ErrCancelled {
-			return DeployCancelled, "cancelled by the operator"
+		if nd.ErrCode == ErrCancelled || nd.ErrCode == ErrCancelledTooLate {
+			cancelled = true
 		}
 		if nd.ErrCode != ErrMasterFailed {
 			failed = append(failed, host)
@@ -35,8 +36,11 @@ func deployStatus(d *Deploy) (DeployStatus, string) {
 	if done {
 		return DeployDone, ""
 	}
+	if cancelled {
+		return DeployCancelled, "cancelled by the operator" + notStoppedReason(d, "")
+	}
 	if nd := d.Nodes[d.Master]; nd != nil && nd.State == StateError {
-		return DeployFailed, failureReason("master "+d.Master, nd, 0)
+		return DeployFailed, failureReason("master "+d.Master, nd, 0) + notStoppedReason(d, d.Master)
 	}
 	if len(failed) == 0 {
 		for _, nd := range d.Nodes {
@@ -47,7 +51,37 @@ func deployStatus(d *Deploy) (DeployStatus, string) {
 		return DeployRunning, ""
 	}
 	sort.Strings(failed)
-	return DeployFailed, failureReason("node "+failed[0], d.Nodes[failed[0]], len(failed)-1)
+	return DeployFailed, failureReason("node "+failed[0], d.Nodes[failed[0]], len(failed)-1) + notStoppedReason(d, failed[0])
+}
+
+// notStoppedReason names the stopped nodes whose restore the stop did not, or
+// may not, reach. skip is the node whose own message the reason already has.
+// Empty when every stop came in time.
+func notStoppedReason(d *Deploy, skip string) string {
+	by := map[RestoreAfterStop][]string{}
+	for host, nd := range d.Nodes {
+		if host != skip && nd.State == StateError && nd.RestoreAfterStop != "" {
+			by[nd.RestoreAfterStop] = append(by[nd.RestoreAfterStop], host)
+		}
+	}
+	var parts []string
+	for _, p := range []struct {
+		r    RestoreAfterStop
+		text string
+	}{
+		{RestoreRunning, "restore not stopped, still running on %s"},
+		{RestoreFinished, "disks already overwritten on %s"},
+		{RestorePossible, "may not have been stopped: %s"},
+	} {
+		if hosts := by[p.r]; len(hosts) > 0 {
+			sort.Strings(hosts)
+			parts = append(parts, fmt.Sprintf(p.text, strings.Join(hosts, ", ")))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " — " + strings.Join(parts, "; ")
 }
 
 func failureReason(who string, nd *NodeDeploy, more int) string {
@@ -66,6 +100,7 @@ func failureReason(who string, nd *NodeDeploy, more int) string {
 // ok, still has them on its BMC. Caller holds m.mu and persists.
 func (m *Manager) failNodeLocked(d *Deploy, nd *NodeDeploy, code ErrCode, msg string) (revoke Node, ok bool) {
 	prev := nd.State
+	late := restoreAfterStop(prev, nd.Gates)
 	if !afterPreflight(prev) {
 		if n, found := m.nodes[d.ClusterID][nd.Hostname]; found && m.gate != nil && len(nd.Gates) > 0 {
 			revoke, ok = n, true
@@ -78,7 +113,8 @@ func (m *Manager) failNodeLocked(d *Deploy, nd *NodeDeploy, code ErrCode, msg st
 	}
 	nd.State = StateError
 	nd.ErrCode = code
-	nd.Message = msg
+	nd.StoppedIn, nd.RestoreAfterStop = prev, late
+	nd.Message = withStopNote(msg, late)
 	nd.UpdatedAt = nowUTC()
 	return revoke, ok
 }

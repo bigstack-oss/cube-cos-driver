@@ -363,6 +363,10 @@ func (m *Manager) MergeSEL(clusterID, hostname string, s SELStatus) {
 	if target == "" {
 		return
 	}
+	// A stopped node's restore that still finished is recorded, not revived.
+	if target != StateError && stateRank(target) >= stateRank(StateRebooting) && m.restoreDoneAfterStop(clusterID, hostname) {
+		return
+	}
 	becameDone := false
 	m.set(clusterID, hostname, func(nd *NodeDeploy) {
 		if nd.State == StateDone {

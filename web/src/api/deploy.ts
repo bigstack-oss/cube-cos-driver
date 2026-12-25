@@ -48,6 +48,12 @@ export type NodeDeploy = {
   state: DeployState
   message?: string
   errCode?: string
+  // Gate stages authorized for the node (1 = restore).
+  gates?: number[]
+  // The state the node was in when the driver stopped it.
+  stoppedIn?: DeployState
+  // What the server's restore did although the node was stopped.
+  restoreAfterStop?: 'possible' | 'running' | 'done'
   preflight?: PreflightResult[]
   installerPreflight?: NodePreflight
   updatedAt: string
@@ -152,12 +158,21 @@ export const deployBanner = (
         title: 'Deployment failed',
         text: failedText(d.statusReason),
       }
-    case 'cancelled':
+    case 'cancelled': {
+      // The reason names the servers the cancel did not, or may not, stop.
+      const r = (d.statusReason ?? '').trim() || 'cancelled by the operator'
+      const late = Object.values(d.nodes ?? {}).filter(
+        (n) => n.errCode === 'CANCELLED_TOO_LATE',
+      ).length
       return {
-        type: 'warning',
-        title: 'Deployment cancelled',
-        text: 'Cancelled by the operator. Deploy the cluster again to restart it.',
+        type: late > 0 ? 'error' : 'warning',
+        title:
+          late > 0
+            ? `Deployment cancelled, ${late} ${late === 1 ? 'server was' : 'servers were'} not stopped`
+            : 'Deployment cancelled',
+        text: `${r[0].toUpperCase()}${r.slice(1)}. Deploy the cluster again to restart it.`,
       }
+    }
     case 'done': {
       const installed = 'Every node finished applying its snapshot.'
       if (d.setReadyDone) {
@@ -246,6 +261,42 @@ export const cancelDeploy = async (id: string): Promise<void> => {
     }),
   )
 }
+
+const RESTORE_GATE = 1
+const PAST_RESTORE_START: DeployState[] = [
+  'restoring',
+  'rebooting',
+  'checked-in',
+  'waiting-controller',
+  'net-preflight',
+  'applying',
+  'applied',
+]
+
+// cancelImpact names the nodes a cancel sent now would not stop (restoring or
+// later) and those it may not stop (the go to restore is already given).
+export const cancelImpact = (
+  d: Pick<Deploy, 'nodes'>,
+): { notStopped: string[]; maybe: string[] } => {
+  const nodes = Object.values(d.nodes ?? {}).sort((a, b) =>
+    a.hostname.localeCompare(b.hostname),
+  )
+  return {
+    notStopped: nodes
+      .filter((n) => PAST_RESTORE_START.includes(n.state))
+      .map((n) => n.hostname),
+    maybe: nodes
+      .filter(
+        (n) => n.state === 'preflight-ok' && (n.gates ?? []).includes(RESTORE_GATE),
+      )
+      .map((n) => n.hostname),
+  }
+}
+
+// restoreOpen: a stopped node whose restore may still be running.
+export const restoreOpen = (n: NodeDeploy): boolean =>
+  n.state === 'error' &&
+  (n.restoreAfterStop === 'running' || n.restoreAfterStop === 'possible')
 
 // A deploy node is done stepping when it reaches a terminal state.
 export const isTerminal = (s: DeployState): boolean =>
