@@ -99,6 +99,9 @@ type PreflightReportRequest struct {
 type PreflightReportResponse struct {
 	Message   string `json:"message"`
 	RekickSeq int64  `json:"rekickSeq"`
+	// Stop: the node's run was cancelled or failed. The installer must not
+	// restore; it goes back to check-in and holds.
+	Stop bool `json:"stop,omitempty"`
 }
 
 // GreenlightResponse tells the installer-phase agent whether green light 1 has

@@ -139,8 +139,14 @@ recheck:
 			},
 		}
 		d.saveReport(started)
-		if seq, ok := d.preflightReport(ctx, server, started); ok && baseline == -1 {
-			baseline = seq
+		if ans, ok := d.preflightReport(ctx, server, started); ok {
+			if ans.Stop {
+				d.holdStopped(poll)
+				continue recheck
+			}
+			if baseline == -1 {
+				baseline = ans.RekickSeq
+			}
 		}
 
 		// Stand up the transient topology (best-effort): a failure is reported via
@@ -231,7 +237,14 @@ recheck:
 				Passed:       passed,
 			}
 			d.saveReport(round)
-			if seq, ok := d.preflightReport(ctx, server, round); ok {
+			if ans, ok := d.preflightReport(ctx, server, round); ok {
+				seq := ans.RekickSeq
+				if ans.Stop {
+					// Before the gate read: a go record left on the BMC must
+					// not start a restore the driver no longer wants.
+					d.holdStopped(poll)
+					continue recheck
+				}
 				if baseline == -1 {
 					baseline = seq
 				} else if seq > baseline {
@@ -337,18 +350,26 @@ func (d PreflightDeps) preflightCheckinUntilAppointed(ctx context.Context, serve
 	}
 }
 
-// preflightReport sends a round's report; returns the server's rekick seq for
-// this node (ok=false when the send failed — the seq is then meaningless).
-func (d PreflightDeps) preflightReport(ctx context.Context, server string, r PreflightReportRequest) (int64, bool) {
+// holdStopped is what the installer does when the driver says its run was
+// cancelled or failed: say so, wait, and let the caller check in again.
+func (d PreflightDeps) holdStopped(poll time.Duration) {
+	log.Printf("preflight: the driver says this deploy was cancelled or failed — holding, the disk is not restored; checking in again")
+	d.sel("preflight", "stopped", "")
+	d.Sleep(poll)
+}
+
+// preflightReport sends a round's report; returns the server's answer for this
+// node (ok=false when the send failed — the answer is then meaningless).
+func (d PreflightDeps) preflightReport(ctx context.Context, server string, r PreflightReportRequest) (PreflightReportResponse, bool) {
 	body, err := d.postJSON(ctx, server+"/api/v1/agents/preflight/report", r)
 	if err != nil {
-		return 0, false
+		return PreflightReportResponse{}, false
 	}
 	var resp PreflightReportResponse
 	if json.Unmarshal(body, &resp) != nil {
-		return 0, false
+		return PreflightReportResponse{}, false
 	}
-	return resp.RekickSeq, true
+	return resp, true
 }
 
 func (d PreflightDeps) greenlight(ctx context.Context, server, clusterID, hostname string) (bool, error) {

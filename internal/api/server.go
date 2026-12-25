@@ -174,6 +174,8 @@ func newHandler(cfg Config) (http.Handler, *orchestrator.Manager, error) {
 			log.Printf("deploy %s: BMC details not loaded for the boot-device reset: %v", id, err)
 		}
 		mgr.ResetBootAfterRestart(id, nodes)
+		// Nodes that had not begun to restore lose their go records too.
+		mgr.RevokeGatesAfterRestart(id, nodes)
 	}
 
 	entStore, err := enterprise.NewStore(filepath.Join(cfg.DataDir, "installs"))

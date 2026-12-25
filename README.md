@@ -95,6 +95,7 @@ docker run -d --name cube-cos-driver --restart unless-stopped \
 |---|---|
 | `-p <port>:3001` | The driver listens on 3001 in the container; publish it on any free host port. |
 | `ADVERTISE` | `<host-ip>:<port>` the booting servers use to reach the driver — the host's IPv4 address on the install network and the published port. No hostnames. |
+| Host firewall | The booting servers call the driver on the `ADVERTISE` address and port. Allow that TCP port in from the install network on the host firewall (with firewalld: `firewall-cmd --permanent --add-port=<port>/tcp && firewall-cmd --reload`). If it is blocked, a deploy stays at `netbooting`: after 5 minutes the node shows what to check, and after 30 minutes it fails with `PXE_TIMEOUT`. |
 | `PXE_ROOT` + `-v <pxe-grub-dir>:/pxe` | Directory holding the PXE server's `grub.cfg`. The driver lists its entries as boot images and, during a deploy, points the default at the picked one, then restores it. Required to deploy to real servers: with it unset there is no image picker and a deploy is refused (HTTP 409 naming `PXE_ROOT`); only `--simulate` runs without it. A folder with no readable `grub.cfg` is reported in the start-up log and a deploy is refused the same way. |
 | `-v …:/var/lib/cube-cos-driver` | Data: clusters, snapshots, hardware pool and the key that encrypts BMC passwords. Keep it across upgrades. |
 | `ENTERPRISE_DIR` (optional) | Folder with the enterprise module install files; default `<data-dir>/enterprise`. Mount it into the container if it lives elsewhere. |
@@ -161,7 +162,16 @@ then `... raw 0x00 0x08 0x05 0xe0 0x08 0x00 0x00 0x00`.
 
 **Cancel** stops the deploy at once and resets the boot device as above, in the
 background. A driver restart during a deploy does the same reset at start-up
-for the servers in the hardware pool. Cancel does not
+for the servers in the hardware pool. A cancelled deploy stays cancelled: the
+driver removes the nodes' go records from their BMCs and answers a running
+installer so that it holds and does not restore the disk. A driver restart does
+the same for the nodes that had not begun to restore; a node that was already
+restoring or later is left to finish. A node that was cancelled or failed is
+final for that deploy: deploy the cluster again to install it. Limits: an
+installer that has already read its go record when the cancel arrives still
+restores, and an installer agent from an older image holds only through the
+record removal. After a cancel, check the server console, or power the servers
+off if their disks must not be written. Cancel does not
 power the servers off: they stay on in whatever state they reached, and a server
 that was being imaged may not boot. Power them off from the BMC if needed:
 `ipmitool -I lanplus -H <bmc> -U <user> -P <password> chassis power off`.
@@ -205,6 +215,12 @@ snapshot apply
 This is how the CubeCOS pxeserver image (deployment method B) runs the driver,
 as `cube-cos-driver.service` with `--pxe-root /var/ftpboot` added: boot the
 appliance and open `http://<pxeserver-ip>:3001/`.
+
+The servers being installed call the driver on its `ADVERTISE` address and
+port (`--advertise <ip>:<port>`, here port 3001). That TCP port must be open
+to the install network on the host firewall. If it is not, a deploy stays at
+`netbooting`: after 5 minutes the node shows what to check, and after 30
+minutes it fails with `PXE_TIMEOUT`.
 
 Every flag also has an env var: `PORT`, `DATA_DIR`, `EXPORT_DIR`,
 `SECRET_KEY_FILE`, `SIMULATE`, `ADVERTISE`, `PXE_ROOT`, `ENTERPRISE_DIR`,

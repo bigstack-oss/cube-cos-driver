@@ -139,6 +139,34 @@ describe('DeployProgress', () => {
     expect(screen.getByText(/gateway 10.0.0.254/)).toBeTruthy()
   })
 
+  it('shows the no-check-in message of a netbooting node', async () => {
+    const hint =
+      'No check-in from the installer after 5 minutes. Check that the server can reach the driver at http://192.0.2.5:3001 (host firewall, port, routing) and that it booted the selected image.'
+    const deploy: Deploy = {
+      clusterId: 'c1',
+      startedAt: '2026-07-24T00:00:00Z',
+      nodes: {
+        'cube-1': {
+          hostname: 'cube-1',
+          machineId: 'm1',
+          state: 'netbooting',
+          message: hint,
+          light1: 'off',
+          light2: 'off',
+          phase: 'boot',
+          updatedAt: '',
+        },
+      },
+    }
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(deploy), { status: 200 }))
+    render(<DeployProgress clusterId="c1" />)
+    await waitFor(() => expect(screen.getByText('cube-1')).toBeTruthy())
+    const msg = screen.getByText(hint)
+    // The row truncates; the full text is the tooltip. Not styled as an error.
+    expect(msg.getAttribute('title')).toBe(hint)
+    expect(msg.className).not.toContain('text-status-negative')
+  })
+
   it('asks before cancelling and says the servers stay powered on', async () => {
     const user = userEvent.setup()
     const deploy: Deploy = {

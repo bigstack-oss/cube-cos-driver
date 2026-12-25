@@ -64,7 +64,11 @@ type flipState struct {
 	Target      string `json:"target"`
 	PrevArgs    string `json:"prevArgs"`
 	PrevTimeout string `json:"prevTimeout"`
-	At          string `json:"at"`
+	// The target's kernel-arg segment and the default line(s) as written, so
+	// the restore is byte for byte. Absent in a record from an older driver.
+	PrevArgsRaw    *string  `json:"prevArgsRaw,omitempty"`
+	PrevDefaultRaw []string `json:"prevDefaultRaw,omitempty"`
+	At             string   `json:"at"`
 }
 
 func statePath(root string) string { return filepath.Join(root, stateName) }
@@ -107,7 +111,13 @@ func restoreState(root string, st flipState) error {
 	text := string(b)
 	lines := strings.Split(text, "\n")
 	if i := entryLine(lines, st.Target); i >= 0 && reEntryArgs.MatchString(lines[i]) {
-		if err := SetEntryArgs(root, st.Target, st.PrevArgs); err != nil {
+		var err error
+		if st.PrevArgsRaw != nil {
+			err = setEntrySegment(root, st.Target, *st.PrevArgsRaw)
+		} else {
+			err = SetEntryArgs(root, st.Target, st.PrevArgs)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -123,6 +133,9 @@ func restoreState(root string, st flipState) error {
 	if !hasPrev || !reDefault.MatchString(text) {
 		fmt.Fprintf(os.Stderr, "pxe: previous default %q is gone from grub.cfg, default left as is\n", st.PrevDefault)
 		return nil
+	}
+	if ok, err := setDefaultLines(root, st.PrevDefaultRaw); ok || err != nil {
+		return err
 	}
 	return SetDefault(root, st.PrevDefault)
 }
@@ -213,7 +226,13 @@ func (f *Flipper) Flip(image, armArgs string) (func(), error) {
 	if st.Target == "" {
 		st.Target = st.PrevDefault // no image picked — arm whatever boots by default
 	}
-	if st.PrevArgs, err = EntryArgs(f.Root, st.Target); err != nil {
+	seg, err := entrySegment(f.Root, st.Target)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	st.PrevArgs, st.PrevArgsRaw = strings.TrimSpace(seg), &seg
+	if st.PrevDefaultRaw, err = defaultLines(f.Root); err != nil {
 		release()
 		return nil, err
 	}

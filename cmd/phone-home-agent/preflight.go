@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -305,17 +306,16 @@ func addSEL(ctx context.Context, client *goipmi.Client, phase, result, detail st
 	return err
 }
 
-// selGatePresent reports whether the driver's "go" record for the given stage
-// (written to this node's BMC over LAN when the operator/auto authorizes the
-// step) is in the local SEL, read out-of-band over KCS — no in-band network
-// required. The stage byte (OEM byte 2) keeps each gate distinct.
-func selGatePresent(stage byte) bool {
-	present := false
-	// Generous timeout: the SEL can hold ~100 entries (BMC hardware events —
-	// PSU/voltage/fan warnings — dwarf our records), and reading them all over
-	// the slow KCS interface can exceed a few seconds. Too short a timeout makes
-	// the read fail and the gate never releases even though the go IS present.
-	_ = withIPMI(30*time.Second, func() error {
+// readLocalSEL returns the local BMC's SEL entries over KCS. A var so tests
+// can stand in for the BMC.
+//
+// Generous timeout: the SEL can hold ~100 entries (BMC hardware events —
+// PSU/voltage/fan warnings — dwarf our records), and reading them all over
+// the slow KCS interface can exceed a few seconds. Too short a timeout makes
+// the read fail and the gate never releases even though the go IS present.
+var readLocalSEL = func() ([]*goipmi.SEL, error) {
+	var entries []*goipmi.SEL
+	err := withIPMI(30*time.Second, func() error {
 		client, err := goipmi.NewOpenClient()
 		if err != nil {
 			return err
@@ -326,22 +326,42 @@ func selGatePresent(stage byte) bool {
 			return err
 		}
 		defer client.Close(ctx)
-		entries, err := client.GetSELEntries(ctx, 0)
+		got, err := client.GetSELEntries(ctx, 0)
 		if err != nil {
 			return err
 		}
-		for _, e := range entries {
-			o := e.OEMTimestamped
-			if o != nil && o.ManufacturerID == cubeManufacturerID &&
-				o.OEMDefined[0] == selGateGo[0] && o.OEMDefined[1] == selGateGo[1] &&
-				o.OEMDefined[2] == stage {
-				present = true
-				return nil
-			}
-		}
+		entries = got
 		return nil
 	})
-	return present
+	if err != nil {
+		return nil, err // a wedged read may still write entries
+	}
+	return entries, nil
+}
+
+// selGatePresent reports whether the driver's "go" record for the given stage
+// (written to this node's BMC over LAN when the operator/auto authorizes the
+// step) is in the local SEL, read out-of-band over KCS — no in-band network
+// required. The stage byte (OEM byte 2) keeps each gate distinct. A failed
+// read counts as "not there yet" and is logged.
+func selGatePresent(stage byte) bool {
+	entries, err := readLocalSEL()
+	if err != nil {
+		log.Printf("gate: local SEL read for stage %d failed, treated as not there yet: %v", stage, err)
+		return false
+	}
+	for _, e := range entries {
+		if e == nil {
+			continue
+		}
+		o := e.OEMTimestamped
+		if o != nil && o.ManufacturerID == cubeManufacturerID &&
+			o.OEMDefined[0] == selGateGo[0] && o.OEMDefined[1] == selGateGo[1] &&
+			o.OEMDefined[2] == stage {
+			return true
+		}
+	}
+	return false
 }
 
 // waitSELGate blocks until the go record for the given stage appears in the

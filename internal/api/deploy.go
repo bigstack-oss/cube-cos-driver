@@ -418,7 +418,7 @@ func (h *deployHandlers) checkin(w http.ResponseWriter, r *http.Request) {
 	cid := assn.ClusterID
 	// Same safety gate as preflightCheckin: only appoint (→ download + apply)
 	// while a deploy is actively running for this cluster.
-	if !h.mgr.HasActiveDeploy(cid) {
+	if !h.mgr.HasActiveDeploy(cid) || !h.mgr.NodeLive(cid, assn.Hostname) {
 		log.Printf("checkin: %s assigned to %s but no active deploy — holding (not appointed)", matched.Label, cid)
 		writeJSON(w, http.StatusOK, agent.CheckinResponse{Appointed: false})
 		return
@@ -654,7 +654,7 @@ func (h *deployHandlers) restoreDone(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("restore-done for %s (serial=%q)", assn.Hostname, req.Serial)
 	h.mgr.RestoreDone(assn.ClusterID, assn.Hostname)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "proceed": h.mgr.RebootProceed(assn.ClusterID)})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "proceed": h.mgr.RebootProceed(assn.ClusterID) && h.mgr.NodeLive(assn.ClusterID, assn.Hostname)})
 }
 
 // applyStarted is reported by the OS-phase agent the moment it comes up (reboot
@@ -804,7 +804,8 @@ func (h *deployHandlers) preflightCheckin(w http.ResponseWriter, r *http.Request
 	// running for its cluster. An assigned node that PXE-boots for any other
 	// reason (an inspect, a stray netboot, a manual reboot) must never wipe
 	// itself — hold it as not-appointed until the operator starts a deploy.
-	if !h.mgr.HasActiveDeploy(cid) {
+	// The same holds for a node whose own run was cancelled or failed.
+	if !h.mgr.HasActiveDeploy(cid) || !h.mgr.NodeLive(cid, assn.Hostname) {
 		log.Printf("preflight checkin: %s assigned to %s but no active deploy — holding (not appointed)", matched.Label, cid)
 		writeJSON(w, http.StatusOK, agent.PreflightCheckinResponse{Appointed: false})
 		return
@@ -860,9 +861,11 @@ func (h *deployHandlers) preflightReport(w http.ResponseWriter, r *http.Request)
 	})
 	// The response tells the parked agent whether the operator requested an
 	// in-place preflight re-run (seq bump) — no PXE reboot needed.
+	// It also tells an installer whose run was cancelled or failed to stop.
 	writeJSON(w, http.StatusOK, agent.PreflightReportResponse{
 		Message:   "ok",
 		RekickSeq: h.mgr.RekickSeq(req.ClusterID, req.Hostname),
+		Stop:      !h.mgr.NodeLive(req.ClusterID, req.Hostname),
 	})
 }
 

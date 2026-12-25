@@ -52,6 +52,9 @@ type fakeBMC struct {
 	// drop names stages the BMC silently refuses to store, standing in for a
 	// record that never lands (or is wiped) without the write reporting it.
 	drop map[byte]bool
+	// clears counts ClearSEL calls per host; clearErr makes them fail.
+	clears   map[string]int
+	clearErr error
 }
 
 func newFakeBMC() *fakeBMC {
@@ -97,8 +100,22 @@ func (f *fakeBMC) WriteGate(_ context.Context, n Node, stages ...byte) error {
 func (f *fakeBMC) ClearSEL(_ context.Context, n Node) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.clears == nil {
+		f.clears = map[string]int{}
+	}
+	f.clears[n.Hostname]++
+	if f.clearErr != nil {
+		return f.clearErr
+	}
 	delete(f.gates, n.Hostname)
 	return nil
+}
+
+// cleared returns how many SEL clears a host's BMC got.
+func (f *fakeBMC) cleared(host string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.clears[host]
 }
 
 // wipe drops one stage, standing in for a SEL clear by a racing writer.

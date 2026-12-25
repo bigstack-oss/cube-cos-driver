@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -28,6 +29,13 @@ type Config struct {
 	// read-back; BootResetAttempts bounds the writes. 0 = 90 s and 4.
 	BootResetVerify   time.Duration
 	BootResetAttempts int
+	// NoCheckinHint is how long a booting node may go without a check-in
+	// before it carries a message saying what to check. 0 = 5 min.
+	NoCheckinHint time.Duration
+	// AnchorAttempts bounds the SEL anchor reads after the deploy-start clear;
+	// AnchorRetryWait is the wait between them. 0 = 5 and 2 s.
+	AnchorAttempts  int
+	AnchorRetryWait time.Duration
 }
 
 func (c Config) withDefaults() Config {
@@ -48,6 +56,15 @@ func (c Config) withDefaults() Config {
 	}
 	if c.BootResetAttempts <= 0 {
 		c.BootResetAttempts = 4
+	}
+	if c.NoCheckinHint <= 0 {
+		c.NoCheckinHint = 5 * time.Minute
+	}
+	if c.AnchorAttempts <= 0 {
+		c.AnchorAttempts = 5
+	}
+	if c.AnchorRetryWait <= 0 {
+		c.AnchorRetryWait = 2 * time.Second
 	}
 	return c
 }
@@ -101,6 +118,14 @@ type Manager struct {
 	// interrupted lists, per cluster, the nodes a restart caught while armed
 	// for the network.
 	interrupted map[string][]string
+	// unrestored lists, per cluster, the nodes a restart caught before they
+	// began to restore; their go records are taken back.
+	unrestored map[string][]string
+	// gateFails counts, per cluster and host, the gate re-checks that failed
+	// in a row.
+	gateFails map[string]map[string]int
+	// logf writes the log lines tests read back.
+	logf func(format string, a ...any)
 }
 
 type bootResetScope struct {
@@ -145,6 +170,9 @@ func NewManager(store *Store, exec Executor, cfg Config) *Manager {
 		flips:        map[string]*flipHold{},
 		bootResets:   map[string]bootResetScope{},
 		interrupted:  map[string][]string{},
+		unrestored:   map[string][]string{},
+		gateFails:    map[string]map[string]int{},
+		logf:         log.Printf,
 	}
 }
 
@@ -176,9 +204,16 @@ func (m *Manager) RecoverInterrupted() []string {
 			if bootArmed(nd.State) {
 				m.interrupted[id] = append(m.interrupted[id], nd.Hostname)
 			}
+			nd.Message = interruptedMsg
+			if afterPreflight(nd.State) {
+				// Its disk is already being written: leave its go records.
+				nd.Message += alreadyInstallingNote
+			} else {
+				m.unrestored[id] = append(m.unrestored[id], nd.Hostname)
+				nd.Gates, nd.GateAck = nil, nil
+			}
 			nd.State = StateError
 			nd.ErrCode = ErrInterrupted
-			nd.Message = interruptedMsg
 			nd.UpdatedAt = nowUTC()
 			changed = true
 		}
@@ -189,6 +224,58 @@ func (m *Manager) RecoverInterrupted() []string {
 	}
 	slices.Sort(hit)
 	return hit
+}
+
+// alreadyInstallingNote marks a node a restart caught at restore or later.
+const alreadyInstallingNote = "; the server was already installing when the driver restarted and may finish by itself"
+
+// RevokeGatesAfterRestart removes the go records from the BMCs of the nodes of
+// clusterID that RecoverInterrupted found before their restore: an installer
+// that had checked in reads them from its BMC and would still restore. nodes
+// carry the BMC details. A server that a newer run, another cluster's deploy
+// or an inspect owns is left alone. Runs in the background, once per cluster.
+func (m *Manager) RevokeGatesAfterRestart(clusterID string, nodes []Node) {
+	m.mu.Lock()
+	hosts := m.unrestored[clusterID]
+	delete(m.unrestored, clusterID)
+	if m.deploys[clusterID] != nil || m.gate == nil {
+		hosts = nil
+	}
+	m.wg.Add(len(hosts))
+	m.mu.Unlock()
+	byHost := map[string]Node{}
+	for _, n := range nodes {
+		byHost[n.Hostname] = n
+	}
+	for _, host := range hosts {
+		n, ok := byHost[host]
+		owner := func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return m.deploys[clusterID] == nil && !m.bootTakenLocked(clusterID, n.MachineID)
+		}
+		go func() {
+			defer m.wg.Done()
+			if !ok {
+				m.logf("gate revoke %s/%s: gate records NOT removed from the BMC: %s", logSafe(clusterID), logSafe(host), errNoBMCDetails)
+			} else if m.clearGates(clusterID, n, owner) {
+				return
+			}
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.deploys[clusterID] != nil {
+				return
+			}
+			d, lerr := m.store.Load(clusterID)
+			if lerr != nil {
+				return
+			}
+			if nd := d.Nodes[host]; nd != nil && nd.ErrCode == ErrInterrupted {
+				nd.Message += gateRevokeNote
+				m.persistLocked(d)
+			}
+		}()
+	}
 }
 
 // ResetBootAfterRestart sets the boot device back to disk for the nodes of
@@ -718,6 +805,12 @@ func (m *Manager) ReleaseNode(clusterID, hostname string) error {
 		}
 	}
 	gate := m.gate
+	if d := m.deploys[clusterID]; d != nil {
+		if nd := d.Nodes[hostname]; nd != nil && nd.State == StateError {
+			m.mu.Unlock()
+			return fmt.Errorf("node %s was cancelled or failed — deploy the cluster again", hostname)
+		}
+	}
 	if found && gate != nil {
 		m.authorizeGatesLocked(clusterID, []Node{target}, gateStageApply)
 	}
@@ -760,8 +853,8 @@ func (m *Manager) authorizeGatesLocked(clusterID string, targets []Node, stage b
 	}
 	for _, n := range targets {
 		nd := d.Nodes[n.Hostname]
-		if nd == nil {
-			continue
+		if nd == nil || nd.State == StateError {
+			continue // a cancelled or failed node gets no gate
 		}
 		if !slices.Contains(nd.Gates, int(stage)) {
 			nd.Gates = append(nd.Gates, int(stage))
@@ -791,21 +884,99 @@ func (m *Manager) flushGatesAsync(clusterID string, targets []Node) {
 	}
 	for _, n := range targets {
 		nd := d.Nodes[n.Hostname]
-		if nd == nil || len(nd.Gates) == 0 {
+		if nd == nil || len(nd.Gates) == 0 || nd.State == StateError {
 			continue
 		}
 		stages := gateBytes(nd.Gates)
 		go func(n Node, stages []byte) {
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
+			if !m.gateOwed(d, n.Hostname) {
+				return // cancelled or replaced before the write began
+			}
 			err := gate.WriteGate(ctx, n, stages...)
 			m.ackGates(clusterID, n.Hostname, stages, err)
+			if !m.gateOwed(d, n.Hostname) {
+				// Cancelled during the write: take the record back.
+				m.clearGates(clusterID, n, m.stoppedIn(d, n.Hostname))
+				return
+			}
 			if err != nil {
 				log.Printf("gate go stages=%v %s: %v", stages, n.Hostname, err)
 			} else {
 				log.Printf("wrote gate go stages=%v to %s (%s)", stages, n.Hostname, n.BMCAddress)
 			}
 		}(n, stages)
+	}
+}
+
+// gateOwed reports whether hostname in run d may still get gate records.
+func (m *Manager) gateOwed(d *Deploy, hostname string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.deploys[d.ClusterID] == d && m.nodeLiveLocked(d.ClusterID, hostname)
+}
+
+// stoppedIn returns the check that hostname is still a stopped node of run d.
+func (m *Manager) stoppedIn(d *Deploy, hostname string) func() bool {
+	return func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		nd := d.Nodes[hostname]
+		return m.deploys[d.ClusterID] == d && nd != nil && nd.State == StateError
+	}
+}
+
+// clearGates wipes a stopped node's SEL, so an installer that is still running
+// finds no go record. Two tries; false if the BMC confirmed neither. owner is
+// asked before each try: once the server belongs to someone else, nothing is
+// cleared.
+func (m *Manager) clearGates(clusterID string, n Node, owner func() bool) bool {
+	gate := m.gate
+	if gate == nil {
+		return true
+	}
+	who := logSafe(clusterID) + "/" + logSafe(n.Hostname)
+	var err error
+	for try := 1; try <= 2; try++ {
+		if !owner() {
+			return true
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err = gate.ClearSEL(ctx, n)
+		cancel()
+		if err == nil {
+			m.logf("gate revoke %s: gate records removed from the BMC", who)
+			return true
+		}
+	}
+	m.logf("gate revoke %s: gate records NOT removed from the BMC, a running installer may still go on: %s", who, logSafe(err.Error()))
+	return false
+}
+
+// gateRevokeNote is the node-message suffix for an unconfirmed gate removal.
+const gateRevokeNote = "; the go records could not be removed from the BMC — a running installer may still go on, power the server off"
+
+// revokeGates takes back the gates of run d's stopped nodes, in the background.
+// The ledger is emptied by the caller, under the lock.
+func (m *Manager) revokeGates(d *Deploy, targets []Node) {
+	for _, n := range targets {
+		m.wg.Add(1)
+		go func(n Node) {
+			defer m.wg.Done()
+			if m.clearGates(d.ClusterID, n, m.stoppedIn(d, n.Hostname)) {
+				return
+			}
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.deploys[d.ClusterID] != d {
+				return
+			}
+			if nd := d.Nodes[n.Hostname]; nd != nil && nd.State == StateError {
+				nd.Message += gateRevokeNote
+				m.persistLocked(d)
+			}
+		}(n)
 	}
 }
 
@@ -844,11 +1015,44 @@ func (m *Manager) reconcileGates(ctx context.Context, clusterID string) {
 		wctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		err := gate.WriteGate(wctx, n, sets[n.Hostname]...)
 		m.ackGates(clusterID, n.Hostname, sets[n.Hostname], err)
-		if err != nil {
-			log.Printf("gate recheck stages=%v %s: %v", sets[n.Hostname], n.Hostname, err)
+		if line := m.gateRecheckNote(clusterID, n.Hostname, sets[n.Hostname], err); line != "" {
+			m.logf("%s", line)
 		}
 		cancel()
 	}
+}
+
+// gateFailRelog is how often, in rounds, a re-check that keeps failing is
+// logged again.
+const gateFailRelog = 10
+
+// gateRecheckNote counts a node's re-check result and returns the line to log:
+// one when failures start, one every gateFailRelog rounds while they last, one
+// when the BMC answers again. "" = nothing to say.
+func (m *Manager) gateRecheckNote(clusterID, hostname string, stages []byte, err error) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	who := logSafe(clusterID) + "/" + logSafe(hostname)
+	fails := m.gateFails[clusterID][hostname]
+	if err == nil {
+		if fails == 0 {
+			return ""
+		}
+		delete(m.gateFails[clusterID], hostname)
+		return fmt.Sprintf("gate recheck %s: the BMC answered again after %d failed round(s)", who, fails)
+	}
+	if m.gateFails[clusterID] == nil {
+		m.gateFails[clusterID] = map[string]int{}
+	}
+	fails++
+	m.gateFails[clusterID][hostname] = fails
+	switch {
+	case fails == 1:
+		return fmt.Sprintf("gate recheck %s stages=%v: failed, the BMC may be busy; trying again each round: %s", who, stages, logSafe(err.Error()))
+	case fails%gateFailRelog == 0:
+		return fmt.Sprintf("gate recheck %s stages=%v: failed %d rounds in a row: %s", who, stages, fails, logSafe(err.Error()))
+	}
+	return ""
 }
 
 // gatesAtRisk reports whether a node still has a gate worth re-verifying, so a
@@ -935,15 +1139,7 @@ func (m *Manager) HasActiveDeploy(clusterID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	d := m.deploys[clusterID]
-	if d == nil {
-		return false
-	}
-	for _, nd := range d.Nodes {
-		if nd.State != StateDone && nd.State != StateError {
-			return true
-		}
-	}
-	return false
+	return d != nil && deployLive(d)
 }
 
 // Master returns the master hostname for a running deploy (empty if unknown).
@@ -978,7 +1174,9 @@ func (m *Manager) SimulateAirgap(clusterID string) bool {
 // releases the peers when it is the master — per the deploy record, never the
 // agent's claim (its IS_MASTER env can be lost).
 func (m *Manager) Applied(clusterID, hostname string) {
-	m.set(clusterID, hostname, func(nd *NodeDeploy) { nd.State = StateDone })
+	if !m.set(clusterID, hostname, func(nd *NodeDeploy) { nd.State = StateDone }) {
+		return // cancelled or failed: no hand-off to the peers
+	}
 	defer m.maybeAutoSetReady(clusterID) // auto mode: trigger set_ready once all done
 	m.releasePeersOnMasterDone(clusterID, hostname)
 	m.maybeVerifyCluster(clusterID)
@@ -1055,6 +1253,7 @@ func (m *Manager) Start(clusterID string, nodes []Node, master string, verifyTar
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancels[clusterID] = cancel
+	delete(m.gateFails, clusterID)
 	m.persistLocked(d)
 	m.mu.Unlock()
 
@@ -1067,19 +1266,19 @@ func (m *Manager) Start(clusterID string, nodes []Node, master string, verifyTar
 	if m.gate != nil || m.sel != nil {
 		for _, n := range nodes {
 			cctx, ccancel := context.WithTimeout(context.Background(), 10*time.Second)
+			cleared := false
 			if m.gate != nil {
 				if err := m.gate.ClearSEL(cctx, n); err != nil {
 					log.Printf("deploy start: clear SEL %s: %v", n.Hostname, err)
+				} else {
+					cleared = true
 				}
 			}
 			// Anchor AFTER the clear: on a clean wipe the log is empty (anchor 0
 			// = consider all); if the clear failed, the anchor is the last stale
 			// record, so this run's records (written next) still sort after it.
 			if m.sel != nil {
-				id, err := m.sel.Anchor(cctx, n)
-				if err != nil {
-					log.Printf("deploy start: SEL anchor %s: %v", n.Hostname, err)
-				}
+				id := m.selAnchor(cctx, n, cleared)
 				m.mu.Lock()
 				if d2 := m.deploys[clusterID]; d2 != nil {
 					if nd := d2.Nodes[n.Hostname]; nd != nil {
@@ -1173,6 +1372,40 @@ func (m *Manager) Start(clusterID string, nodes []Node, master string, verifyTar
 	return m.snapshot(clusterID)
 }
 
+// selAnchor reads a node's SEL anchor at deploy start. Right after a clear the
+// BMC may still be erasing and refuse the read, so it is tried again for a
+// bounded time. A read that keeps failing leaves the anchor at 0.
+func (m *Manager) selAnchor(ctx context.Context, n Node, cleared bool) uint16 {
+	tries := 1
+	if cleared {
+		tries = m.cfg.AnchorAttempts
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), time.Duration(tries)*m.cfg.AnchorRetryWait+5*time.Second)
+		defer cancel()
+	}
+	var err error
+	done := 0
+	for done < tries {
+		var id uint16
+		id, err = m.sel.Anchor(ctx, n)
+		done++
+		if err == nil {
+			return id
+		}
+		if done == tries {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			tries = done
+		case <-time.After(m.cfg.AnchorRetryWait):
+		}
+	}
+	m.logf("deploy start: SEL anchor %s: not read after %d tries, using 0 (the whole log counts): %s",
+		logSafe(n.Hostname), done, logSafe(err.Error()))
+	return 0
+}
+
 func (m *Manager) Cancel(clusterID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1186,9 +1419,16 @@ func (m *Manager) Cancel(clusterID string) {
 	// every node is terminal).
 	if d := m.deploys[clusterID]; d != nil {
 		stopped, resets := 0, 0
+		var revoke []Node
 		for _, nd := range d.Nodes {
 			if nd.State != StateDone && nd.State != StateError {
 				stopped++
+				// The gates go too: an installer that already checked in reads
+				// them from its BMC and does not ask the driver again.
+				if n, ok := m.nodes[clusterID][nd.Hostname]; ok && m.gate != nil && len(nd.Gates) > 0 {
+					revoke = append(revoke, n)
+				}
+				nd.Gates, nd.GateAck = nil, nil
 				if bootArmed(nd.State) {
 					resets++
 					m.wg.Add(1)
@@ -1201,8 +1441,9 @@ func (m *Manager) Cancel(clusterID string) {
 			}
 		}
 		m.persistLocked(d)
-		log.Printf("orchestrator: deploy %s cancelled by operator: %d node(s) stopped, setting the boot device back to disk on %d",
-			logSafe(clusterID), stopped, resets)
+		m.revokeGates(d, revoke)
+		log.Printf("orchestrator: deploy %s cancelled by operator: %d node(s) stopped, setting the boot device back to disk on %d, removing the gate records of %d",
+			logSafe(clusterID), stopped, resets, len(revoke))
 	}
 }
 
@@ -1422,20 +1663,23 @@ func (m *Manager) deriveDeployFields(d *Deploy) {
 	d.CanAdvance = m.canAdvance(d)
 }
 
-// set mutates a node's deploy record under lock and persists it.
-func (m *Manager) set(clusterID, hostname string, fn func(*NodeDeploy)) {
+// set mutates a node's deploy record under lock and persists it. A node in
+// error is final for its run: fn is not called and set returns false. Only a
+// new Start gives the node a new record.
+func (m *Manager) set(clusterID, hostname string, fn func(*NodeDeploy)) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	d := m.deploys[clusterID]
 	if d == nil {
-		return
+		return false
 	}
 	nd := d.Nodes[hostname]
-	if nd == nil {
-		return
+	if nd == nil || nd.State == StateError {
+		return false
 	}
 	prev := nd.State
 	fn(nd)
+	clearNoCheckinHint(nd)
 	nd.UpdatedAt = nowUTC()
 	m.persistLocked(d)
 	if nd.State == StateError && bootArmed(prev) {
@@ -1444,6 +1688,25 @@ func (m *Manager) set(clusterID, hostname string, fn func(*NodeDeploy)) {
 		m.wg.Add(1)
 		go m.resetBootDisk(d, hostname)
 	}
+	return true
+}
+
+// NodeLive reports whether a node is part of a run that may still go on: its
+// cluster has a deploy in memory and the node is not in error. A node that is
+// not live gets no appointment, no green light and no gate.
+func (m *Manager) NodeLive(clusterID, hostname string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.nodeLiveLocked(clusterID, hostname)
+}
+
+func (m *Manager) nodeLiveLocked(clusterID, hostname string) bool {
+	d := m.deploys[clusterID]
+	if d == nil {
+		return false
+	}
+	nd := d.Nodes[hostname]
+	return nd != nil && nd.State != StateError
 }
 
 func (m *Manager) persistLocked(d *Deploy) {
@@ -1597,6 +1860,8 @@ func (m *Manager) runNode(ctx context.Context, clusterID string, n Node) {
 	// Observe install progress until the media is fully fetched.
 	m.advance(clusterID, n.Hostname, StateNetbooting)
 	deadline := time.Now().Add(m.cfg.StageTimeout)
+	hintAt := time.Now().Add(m.cfg.NoCheckinHint)
+	hinted := false
 	ticker := time.NewTicker(m.cfg.PollInterval)
 	defer ticker.Stop()
 	sawImaging := false
@@ -1612,8 +1877,17 @@ func (m *Manager) runNode(ctx context.Context, clusterID string, n Node) {
 			return
 		}
 		if time.Now().After(deadline) {
-			m.fail(clusterID, n.Hostname, ErrPXETimeout, errors.New("timed out waiting for install"))
+			m.fail(clusterID, n.Hostname, ErrPXETimeout, fmt.Errorf("timed out waiting for install: no check-in from the installer after %s. %s",
+				waited(m.cfg.StageTimeout), m.noCheckinAdvice()))
 			return
+		}
+		if !hinted && time.Now().After(hintAt) {
+			hinted = true
+			m.set(clusterID, n.Hostname, func(nd *NodeDeploy) {
+				if !agentDriven(nd.State) {
+					nd.Message = noCheckinPrefix + " after " + waited(m.cfg.NoCheckinHint) + ". " + m.noCheckinAdvice()
+				}
+			})
 		}
 		stage, err := m.exec.Observe(ctx, n)
 		if err != nil {
@@ -1630,6 +1904,47 @@ func (m *Manager) runNode(ctx context.Context, clusterID string, n Node) {
 	}
 }
 
+// noCheckinPrefix starts the message of a node that booted but has not
+// checked in; the first check-in clears it.
+const noCheckinPrefix = "No check-in from the installer"
+
+// noCheckinAdvice says what to check when the installer does not check in.
+func (m *Manager) noCheckinAdvice() string {
+	target := "the driver's advertised address"
+	if url := m.driverURL(); url != "" {
+		target = "the driver at " + url
+	}
+	return "Check that the server can reach " + target + " (host firewall, port, routing) and that it booted the selected image."
+}
+
+// clearNoCheckinHint drops the no-check-in message once the agent reports.
+func clearNoCheckinHint(nd *NodeDeploy) {
+	if agentDriven(nd.State) && strings.HasPrefix(nd.Message, noCheckinPrefix) {
+		nd.Message = ""
+	}
+}
+
+// waited renders a wait for a message: whole minutes in words.
+func waited(d time.Duration) string {
+	if d >= time.Minute && d%time.Minute == 0 {
+		if d == time.Minute {
+			return "1 minute"
+		}
+		return fmt.Sprintf("%d minutes", d/time.Minute)
+	}
+	return d.String()
+}
+
+// afterPreflight reports whether a node has left the installer's preflight.
+func afterPreflight(s State) bool {
+	switch s {
+	case StateRestoring, StateRebooting, StateCheckedIn, StateWaiting, StateNetPreflight,
+		StateApplying, StateApplied, StateDone:
+		return true
+	}
+	return false
+}
+
 // PreflightReport records an installer-phase (pre-restore) validation result
 // for a node. On pass the node advances to preflight-ok; otherwise it stays at
 // preflighting (still converging) with a diagnostic error code explaining why
@@ -1639,6 +1954,12 @@ func (m *Manager) PreflightReport(clusterID, hostname string, pf NodePreflight) 
 	code := m.preflightCode(pf)
 	m.set(clusterID, hostname, func(nd *NodeDeploy) {
 		nd.InstallerPreflight = &pf
+		// Past preflight a report never moves the state back. One exception:
+		// a failed report at restoring, which so far only the green light
+		// claimed, still shows.
+		if afterPreflight(nd.State) && (pf.Passed || nd.State != StateRestoring) {
+			return
+		}
 		if pf.Passed {
 			nd.State = StatePreflightOK
 			nd.ErrCode = ""
@@ -1841,6 +2162,9 @@ func (m *Manager) GreenLight1(clusterID, hostname string) (clear bool) {
 	if d.Manual && d.ManualStep < StepRestore {
 		return false
 	}
+	if !m.nodeLiveLocked(clusterID, hostname) {
+		return false // cancelled or failed: never a green light
+	}
 	clear = m.fabricReadyLocked(d)
 	if clear {
 		if nd := d.Nodes[hostname]; nd != nil && (nd.State == StatePreflightOK || nd.State == StatePreflighting) {
@@ -1886,6 +2210,9 @@ func (m *Manager) ApplyProceed(clusterID, hostname string) bool {
 	if d == nil {
 		return true
 	}
+	if nd := d.Nodes[hostname]; nd != nil && nd.State == StateError {
+		return false
+	}
 	if !d.Manual {
 		return true
 	}
@@ -1908,6 +2235,9 @@ func (m *Manager) AdvanceStep(clusterID string) (int, error) {
 	}
 	if !d.Manual {
 		return 0, fmt.Errorf("deploy for cluster %s is not in manual mode", clusterID)
+	}
+	if deployStopped(d) {
+		return d.ManualStep, fmt.Errorf("deploy for cluster %s was cancelled or failed — deploy the cluster again", clusterID)
 	}
 	if d.ManualStep >= StepSetReady {
 		return d.ManualStep, nil
@@ -1941,7 +2271,7 @@ func (m *Manager) AdvanceStep(clusterID string) (int, error) {
 // nodes have reached the state this step gates. Errored nodes (rank 0) block —
 // the operator rekicks or cancels rather than advancing past a failure.
 func (m *Manager) canAdvance(d *Deploy) bool {
-	if !d.Manual || d.ManualStep >= StepSetReady {
+	if !d.Manual || d.ManualStep >= StepSetReady || deployStopped(d) {
 		return false
 	}
 	switch d.ManualStep {
@@ -1956,6 +2286,31 @@ func (m *Manager) canAdvance(d *Deploy) bool {
 		return d.Master == "" || (nd != nil && nd.State == StateDone)
 	case StepApplyRest: // -> set-ready: every node finished applying
 		return allReached(d, 7) // all done
+	}
+	return false
+}
+
+// deployLive reports whether a deploy still has a node that is neither done
+// nor in error.
+func deployLive(d *Deploy) bool {
+	for _, nd := range d.Nodes {
+		if nd.State != StateDone && nd.State != StateError {
+			return true
+		}
+	}
+	return false
+}
+
+// deployStopped reports whether a deploy ended with a cancelled or failed
+// node: nothing is in progress and at least one node is in error.
+func deployStopped(d *Deploy) bool {
+	if deployLive(d) {
+		return false
+	}
+	for _, nd := range d.Nodes {
+		if nd.State == StateError {
+			return true
+		}
 	}
 	return false
 }
@@ -1984,7 +2339,7 @@ func (m *Manager) ManualState(clusterID string) (manual bool, step int) {
 func (m *Manager) fabricReadyLocked(d *Deploy) bool {
 	for _, nd := range d.Nodes {
 		pf := nd.InstallerPreflight
-		if pf == nil || !pf.Passed || !pf.CarrierOK {
+		if nd.State == StateError || pf == nil || !pf.Passed || !pf.CarrierOK {
 			return false
 		}
 		if pf.ClockSkewSec > m.cfg.SkewLimitSec || pf.ClockSkewSec < -m.cfg.SkewLimitSec {
@@ -2015,6 +2370,7 @@ func (m *Manager) CheckIn(clusterID, hostname string) (hold bool) {
 			} else {
 				nd.State = StateCheckedIn
 			}
+			clearNoCheckinHint(nd)
 			nd.UpdatedAt = nowUTC()
 			m.persistLocked(d)
 		}
@@ -2026,14 +2382,14 @@ func (m *Manager) CheckIn(clusterID, hostname string) (hold bool) {
 // report brings every node to done, it triggers the Tier-2 whole-cluster
 // reachability check.
 func (m *Manager) Report(clusterID, hostname string, state State, message string, pf []PreflightResult) {
-	m.set(clusterID, hostname, func(nd *NodeDeploy) {
+	ok := m.set(clusterID, hostname, func(nd *NodeDeploy) {
 		nd.State = state
 		nd.Message = message
 		if pf != nil {
 			nd.Preflight = pf
 		}
 	})
-	if state == StateDone {
+	if ok && state == StateDone {
 		m.maybeVerifyCluster(clusterID)
 	}
 }

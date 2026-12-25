@@ -304,3 +304,63 @@ func TestSyncClockKeepsSkewWhenCorrectionFails(t *testing.T) {
 		}
 	}
 }
+
+// A report answered with stop (run cancelled or failed) must not be followed by
+// a gate read: the go record can still be on the BMC. The installer checks in
+// again and holds there.
+func TestRunPreflightHoldsWhenDriverSaysStop(t *testing.T) {
+	var mu sync.Mutex
+	checkins, reports, gateReads := 0, 0, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v1/agents/preflight/checkin":
+			checkins++
+			// Appointed once; after the cancel the driver holds the node.
+			json.NewEncoder(w).Encode(PreflightCheckinResponse{Appointed: checkins == 1, ClusterID: "c1", Hostname: "cube-1",
+				ServerTimeUTC: time.Now().UTC().Format(time.RFC3339)})
+		case "/api/v1/agents/preflight/report":
+			reports++
+			// The first passed round is answered with stop.
+			json.NewEncoder(w).Encode(PreflightReportResponse{Message: "ok", Stop: reports >= 2})
+		default:
+			json.NewEncoder(w).Encode(GreenlightResponse{Clear: true})
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := PreflightDeps{
+		Identity:   func() ([]string, string) { return []string{"aa:bb:cc:00:00:01"}, "S1" },
+		SetClock:   func(time.Time) error { return nil },
+		Now:        time.Now,
+		Configured: func() bool { return false },
+		Carrier:    func(model.PreflightBundle) (bool, string) { return true, "" },
+		Probe:      func(string) bool { return true },
+		// The restore go is on the BMC the whole time.
+		WaitGate: func() bool { mu.Lock(); gateReads++; mu.Unlock(); return true },
+		HTTP:     srv.Client(),
+		Sleep: func(time.Duration) {
+			mu.Lock()
+			held := checkins >= 4 // back at check-in and refused a few times
+			mu.Unlock()
+			if held {
+				cancel()
+			}
+		},
+	}
+	err := RunPreflight(ctx, srv.URL, d, time.Millisecond)
+	if err == nil {
+		t.Fatal("RunPreflight returned nil: the installer would restore a cancelled node")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if gateReads != 0 {
+		t.Fatalf("gate read %d time(s) after the driver said stop", gateReads)
+	}
+	if checkins < 4 {
+		t.Fatalf("installer did not go back to check-in: %d check-in(s)", checkins)
+	}
+}

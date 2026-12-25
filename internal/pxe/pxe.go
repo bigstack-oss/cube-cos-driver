@@ -167,6 +167,12 @@ func entryLine(lines []string, entry string) int {
 
 // EntryArgs returns the custom kernel args currently set on entry ("" if none).
 func EntryArgs(root, entry string) (string, error) {
+	seg, err := entrySegment(root, entry)
+	return strings.TrimSpace(seg), err
+}
+
+// entrySegment returns entry's kernel-arg segment as written, spaces included.
+func entrySegment(root, entry string) (string, error) {
 	b, err := os.ReadFile(grubPath(root))
 	if err != nil {
 		return "", err
@@ -180,12 +186,20 @@ func EntryArgs(root, entry string) (string, error) {
 	if m == nil {
 		return "", nil
 	}
-	return strings.TrimSpace(m[2]), nil
+	return m[2], nil
 }
 
 // SetEntryArgs rewrites entry's custom kernel-arg segment to args (empty clears
 // it). It errors if entry is not a menuentry, so we never arm nothing.
 func SetEntryArgs(root, entry, args string) error {
+	if args != "" {
+		args = " " + args
+	}
+	return setEntrySegment(root, entry, args)
+}
+
+// setEntrySegment writes seg as entry's kernel-arg segment, byte for byte.
+func setEntrySegment(root, entry, seg string) error {
 	path := grubPath(root)
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -196,15 +210,45 @@ func SetEntryArgs(root, entry, args string) error {
 	if i < 0 {
 		return fmt.Errorf("no menuentry %q", entry)
 	}
-	if !reEntryArgs.MatchString(lines[i]) {
+	loc := reEntryArgs.FindStringSubmatchIndex(lines[i])
+	if loc == nil {
 		return fmt.Errorf("menuentry %q has no erst_disable…pxe_ segment", entry)
 	}
-	mid := ""
-	if args != "" {
-		mid = " " + args
-	}
-	lines[i] = reEntryArgs.ReplaceAllString(lines[i], "${1}"+mid+"${3}")
+	lines[i] = lines[i][:loc[4]] + seg + lines[i][loc[5]:]
 	return writeFileAtomic(path, []byte(strings.Join(lines, "\n")), 0o644)
+}
+
+// defaultLines returns every `set default=` match as written.
+func defaultLines(root string) ([]string, error) {
+	b, err := os.ReadFile(grubPath(root))
+	if err != nil {
+		return nil, err
+	}
+	return reDefault.FindAllString(string(b), -1), nil
+}
+
+// setDefaultLines puts raw back over the `set default=` matches, one for one.
+// ok is false, and nothing is written, when their number has changed.
+func setDefaultLines(root string, raw []string) (ok bool, err error) {
+	path := grubPath(root)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	text := string(b)
+	locs := reDefault.FindAllStringIndex(text, -1)
+	if len(raw) == 0 || len(locs) != len(raw) {
+		return false, nil
+	}
+	var out strings.Builder
+	at := 0
+	for i, loc := range locs {
+		out.WriteString(text[at:loc[0]])
+		out.WriteString(raw[i])
+		at = loc[1]
+	}
+	out.WriteString(text[at:])
+	return true, writeFileAtomic(path, []byte(out.String()), 0o644)
 }
 
 // writeFileAtomic writes via a temp file + rename in the same dir so a reader

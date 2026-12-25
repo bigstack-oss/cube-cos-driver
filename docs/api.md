@@ -317,7 +317,7 @@ the PXE server before the installer checks in, and under `--simulate`.
 | `BMC_BOOTDEV` | Setting the network-boot flag failed. |
 | `BMC_POWER` | Power on or power cycle failed. |
 | `PXE_NO_LEASE` | No DHCP lease seen for the node's MACs. |
-| `PXE_TIMEOUT` | The installer never booted or never finished fetching. |
+| `PXE_TIMEOUT` | The installer never checked in (30 minutes). The message names the driver's advertised address and says what to check. A node still `netbooting` after 5 minutes carries the same advice in `message`, with no error. |
 | `PF_CARRIER` | A bond member has no link. |
 | `PF_PING` | A peer or the gateway is unreachable. |
 | `PF_CLOCK_SKEW` | Clock skew is over the limit (5 s). |
@@ -335,6 +335,26 @@ the PXE server before the installer checks in, and under `--simulate`.
 Stops the driver's work on the deploy and marks every node that is not `done`
 or `error` as `error` with `errCode: CANCELLED`. `200 {"message": "cancelled"}`
 at once, also when the cluster has no deploy.
+
+A cancelled or failed node is final for that deploy. No report or request
+from the node changes it, gives it a green light or writes it a gate; a
+preflight report is answered with `"stop": true`, a check-in with
+`"appointed": false`, and `step/next` with `409`. The driver also removes the
+node's gate records from its BMC, so an installer that had already checked in
+does not go on to restore. If the BMC does not confirm that, the node's
+`message` says so and to power the server off. Only a new deploy starts the
+node again.
+
+Limits. An installer that has already read its go record when the cancel
+arrives still restores: after a cancel, check the server console, or power the
+servers off if in doubt. An installer agent from an older image does not know
+`stop` and holds only through the record removal. A node that failed is final
+for that deploy as well; a new deploy is needed to install it.
+
+A driver restart ends a deploy the same way (`DRIVER_RESTARTED`). At start-up
+the driver removes the go records of the nodes that had not begun to restore.
+A node that was restoring or later keeps its records and may finish by itself;
+its `message` says it was already installing when the driver restarted.
 
 The servers stay powered on. For each node that was already set to boot from
 the network and whose installed system is not up yet, the driver then sets the
@@ -453,7 +473,7 @@ board serial, against assigned machines.
 | Route | Phase | Request | Response (`200`) |
 |---|---|---|---|
 | `POST /api/v1/agents/preflight/checkin` | installer | `{macs, serial}` | `{appointed, clusterId, hostname, serverTimeUTC, bundle, snapshotUrl, isMaster, optOutRepair, simulateAirgap, osDisk, inspect}` |
-| `POST /api/v1/agents/preflight/report` | installer | `{clusterId, hostname, carrierOk, clockSkewSec, matrix[], passed}` | `{message, rekickSeq}` |
+| `POST /api/v1/agents/preflight/report` | installer | `{clusterId, hostname, carrierOk, clockSkewSec, matrix[], passed}` | `{message, rekickSeq, stop}`; `stop: true` = the node's run was cancelled or failed, do not restore |
 | `POST /api/v1/agents/preflight/greenlight` | installer | `{clusterId, hostname}` | `{clear}` |
 | `POST /api/v1/agents/restore-done` | installer | `{macs, serial}` | `{ok, proceed}` |
 | `GET /api/v1/agents/binary` | installer | | The agent binary the driver ships (`application/octet-stream`). |
