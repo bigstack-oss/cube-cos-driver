@@ -5,30 +5,32 @@ packages:
   - 'external/cube-cos-ui/packages/*'
 allowBuilds:
   '@swc/core': false
+  'esbuild': false
+  'msw': false
 
 catalog:
-  '@fontsource/inter': '^5.2.8'
-  "@fontsource/noto-sans-tc": "^5.2.8"
-  '@fontsource/urbanist': '^5.2.7'
-  '@types/lodash': ^4.17.24
+  '@fontsource/inter': '^5.3.2'
+  "@fontsource/noto-sans-tc": "^5.3.2"
+  '@fontsource/urbanist': '^5.3.1'
+  '@types/lodash': ^4.17.28
   '@types/pluralize': '^0.0.33'
-  '@types/react': ^19.2.14
-  '@types/react-dom': ^19.0.0
-  "@vitejs/plugin-react-swc": "^4.3.0"
-  axios: '1.15.2'
-  autoprefixer: ^10.4.20
+  '@types/react': ^19.3.4
+  '@types/react-dom': ^19.3.0
+  "@vitejs/plugin-react-swc": "^4.3.3"
+  axios: '1.23.0'
+  autoprefixer: ^10.7.1
   class-variance-authority: ^0.7.1
-  code-inspector-plugin: "^1.5.1"
-  dayjs: ^1.11.20
-  i18next: "^26.0.6"
+  code-inspector-plugin: "^1.6.6"
+  dayjs: ^1.11.23
+  i18next: "^26.7.2"
   lodash: ^4.18.1
   'pluralize': '^8.0.0'
-  postcss: ^8.5.10
-  react: ^19.2.5
-  react-dom: ^19.2.5
-  react-i18next: "^17.0.4"
-  tailwind-merge: ^2.6.0
-  tailwindcss: ^3.4.17
-  'vite': '^8.0.8'
+  postcss: ^8.5.35
+  react: ^19.3.1
+  react-dom: ^19.3.1
+  react-i18next: "^17.1.13"
+  tailwind-merge: ^2.6.2
+  tailwindcss: ^3.4.19
+  'vite': '^8.4.6'
   'vite-plugin-svgr': '^5.2.0'
-  'vitest': '^4.1.4'
+  'vitest': '^4.1.12'

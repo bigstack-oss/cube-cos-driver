@@ -45,13 +45,13 @@ Please **do not** report any **security** issues in the issue tracker or a pull 
 
 ## Building from source
 
-Requirements (build time only): Go ≥ 1.26, Node ≥ 24.15, pnpm ≥ 10.33.
+Requirements (build time only): Go ≥ 1.26, Node ≥ 24.24, pnpm ≥ 12.31.
 
 ```bash
 git clone --recurse-submodules https://github.com/bigstack-oss/cube-cos-driver.git
 cd cube-cos-driver
 
-# Node 24 + pnpm via nvm/corepack if needed:
+# Node 24.24+ + pnpm via nvm/corepack if needed:
 #   nvm install 24 && corepack enable
 
 make all        # build SPA, embed it, build bin/cube-cos-driver and bin/phone-home-agent
