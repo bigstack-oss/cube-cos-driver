@@ -1,12 +1,12 @@
 ---
 name: Spike
-about: Necessary investigation, research, discussion, or technical exploration to
+about:
+  Necessary investigation, research, discussion, or technical exploration to
   reduce uncertainty about any subject.
 title: "[Spike] "
-labels: ''
+labels: ""
 type: Spike
-assignees: ''
-
+assignees: ""
 ---
 
 ## Problem Description

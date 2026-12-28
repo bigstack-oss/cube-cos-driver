@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" width="960" height="300" role="img" aria-labelledby="t" font-family="ui-sans-serif,system-ui,Helvetica,Arial,sans-serif">
+<title id="t">Bare-metal servers go through cube-cos-driver and come out as a health-checked CubeCOS cluster</title>
+<rect width="960" height="300" rx="16" fill="#0f172a"/>
+<rect x="40" y="50" width="200" height="180" rx="10" fill="#1e293b" stroke="#475569" stroke-width="2"/>
+<rect x="52" y="64" width="176" height="44" rx="6" fill="#334155"/>
+<rect x="66" y="76" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="80" y="76" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="94" y="76" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="108" y="76" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="122" y="76" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="136" y="76" width="7" height="20" rx="2" fill="#0f172a"/>
+<circle cx="206" cy="86" r="7" fill="#64748b"/>
+<rect x="52" y="118" width="176" height="44" rx="6" fill="#334155"/>
+<rect x="66" y="130" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="80" y="130" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="94" y="130" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="108" y="130" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="122" y="130" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="136" y="130" width="7" height="20" rx="2" fill="#0f172a"/>
+<circle cx="206" cy="140" r="7" fill="#64748b"/>
+<rect x="52" y="172" width="176" height="44" rx="6" fill="#334155"/>
+<rect x="66" y="184" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="80" y="184" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="94" y="184" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="108" y="184" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="122" y="184" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="136" y="184" width="7" height="20" rx="2" fill="#0f172a"/>
+<circle cx="206" cy="194" r="7" fill="#64748b"/>
+<rect x="720" y="50" width="200" height="180" rx="10" fill="#1e293b" stroke="#475569" stroke-width="2"/>
+<rect x="732" y="64" width="176" height="44" rx="6" fill="#334155"/>
+<rect x="746" y="76" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="760" y="76" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="774" y="76" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="788" y="76" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="802" y="76" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="816" y="76" width="7" height="20" rx="2" fill="#0f172a"/>
+<circle cx="886" cy="86" r="7" fill="#22c55e"/>
+<path d="M882.5 86l2.5 3 4.5-6" fill="none" stroke="#052e16" stroke-width="2"/>
+<rect x="732" y="118" width="176" height="44" rx="6" fill="#334155"/>
+<rect x="746" y="130" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="760" y="130" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="774" y="130" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="788" y="130" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="802" y="130" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="816" y="130" width="7" height="20" rx="2" fill="#0f172a"/>
+<circle cx="886" cy="140" r="7" fill="#22c55e"/>
+<path d="M882.5 140l2.5 3 4.5-6" fill="none" stroke="#052e16" stroke-width="2"/>
+<rect x="732" y="172" width="176" height="44" rx="6" fill="#334155"/>
+<rect x="746" y="184" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="760" y="184" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="774" y="184" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="788" y="184" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="802" y="184" width="7" height="20" rx="2" fill="#0f172a"/>
+<rect x="816" y="184" width="7" height="20" rx="2" fill="#0f172a"/>
+<circle cx="886" cy="194" r="7" fill="#22c55e"/>
+<path d="M882.5 194l2.5 3 4.5-6" fill="none" stroke="#052e16" stroke-width="2"/>
+<path d="M262 140h72m-12-10 12 10-12 10" fill="none" stroke="#38bdf8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M618 140h72m-12-10 12 10-12 10" fill="none" stroke="#38bdf8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="360" y="70" width="240" height="140" rx="14" fill="#0c4a6e" stroke="#38bdf8" stroke-width="2"/>
+<text x="480" y="112" font-size="22" fill="#f0f9ff" font-weight="700" text-anchor="middle">cube-cos-driver</text>
+<text x="480" y="142" font-size="15" fill="#bae6fd" font-weight="400" text-anchor="middle">inventory · assign</text>
+<text x="480" y="164" font-size="15" fill="#bae6fd" font-weight="400" text-anchor="middle">deploy · configure</text>
+<text x="480" y="186" font-size="15" fill="#bae6fd" font-weight="400" text-anchor="middle">finalize</text>
+<text x="140" y="262" font-size="17" fill="#e2e8f0" font-weight="600" text-anchor="middle">Bare metal</text>
+<text x="140" y="284" font-size="13" fill="#94a3b8" font-weight="400" text-anchor="middle">reached over BMC</text>
+<text x="820" y="262" font-size="17" fill="#e2e8f0" font-weight="600" text-anchor="middle">CubeCOS cluster</text>
+<text x="820" y="284" font-size="13" fill="#94a3b8" font-weight="400" text-anchor="middle">health-checked</text>
+</svg>

@@ -1,23 +1,22 @@
 ---
 name: Bug Report
 about: Create a report to help us improve
-title: '[Bug]: '
-labels: 'bug'
+title: "[Bug]: "
+labels: "bug"
 type: Bug
-assignees: ''
-
+assignees: ""
 ---
 
 ## Describe the bug
 
->A clear and concise description of what the bug is.
+> A clear and concise description of what the bug is.
 
 Insert content here.
 
 ## Affected Component / Service
 
->Which repo, service, or subsystem is this bug in?
-[e.g. `cube-cos-api`, `workloadmgr`/Trilio WLM, `contego`/Datamover, Horizon dashboard, install.sh]
+> Which repo, service, or subsystem is this bug in?
+> [e.g. `cube-cos-api`, `workloadmgr`/Trilio WLM, `contego`/Datamover, Horizon dashboard, install.sh]
 
 ## Version
 
@@ -28,9 +27,9 @@ What version of the product is affected [e.g. 3.x.x].
 
 ## To Reproduce
 
->Steps to reproduce the behavior. For UI bugs, describe the click path
-(1. Go to '...' 2. Click on '....' 3. See error). For backend/API/CLI bugs,
-describe the command(s) run, the API call, or the code path exercised instead.
+> Steps to reproduce the behavior. For UI bugs, describe the click path
+> (1. Go to '...' 2. Click on '....' 3. See error). For backend/API/CLI bugs,
+> describe the command(s) run, the API call, or the code path exercised instead.
 
 1. Go to '...'
 2. Click on '....'
@@ -39,7 +38,7 @@ describe the command(s) run, the API call, or the code path exercised instead.
 
 ## Expected behavior
 
->A clear and concise description of what you expected to happen.
+> A clear and concise description of what you expected to happen.
 
 Insert content here.
 
@@ -60,14 +59,30 @@ Insert content here.
 
 ## Screenshots (Optional)
 
->If applicable, add screenshots to help explain your problem.
+> If applicable, add screenshots to help explain your problem.
 
 ## Additional Context (Optional)
 
->Add any other context about the problem here.
->- Cluster topology: [e.g. single control-converged node, 3 control + 2 compute HA]
->- Hardware: [e.g. Dell PowerEdge R630, storage backend NFS/S3/Ceph]
->- Supporting logs
+> Add any other context about the problem here.
+>
+> - Cluster topology: [e.g. single control-converged node, 3 control + 2 compute HA]
+> - Hardware: [e.g. Dell PowerEdge R630, storage backend NFS/S3/Ceph]
+> - Supporting logs
+
+## QA Verification
+
+> How QA verifies this issue is actually fixed — write **checkable claims**: the exact
+> command or click path plus the expected outcome. "Verify it works" is not a checkable
+> claim. These claims are what the Qase test suite is generated from, so write them for a
+> reader who has not seen the code.
+
+| #   | Command / steps | Expected outcome |
+| --- | --------------- | ---------------- |
+| 1   | `...`           | `...`            |
+
+- [ ] **QA Status declared at Done** — when this issue reaches `Done`, set the board's
+      `QA Status` field to `Not needed` or `Ready to QA`. Never leave it empty on a Done
+      ticket; `In QA` / `Verified` are QA's own transitions.
 
 ## Output artifacts (Definition of Done)
 
