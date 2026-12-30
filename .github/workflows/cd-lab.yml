@@ -19,33 +19,36 @@ jobs:
       matrix:
         include:
           - runner: lab-snapshot
-            advertise: 10.32.0.202:80
             port: 80
-            # The image dropdown reads/flips the shared PXE grub.cfg on the NAS.
-            # Mount it as a docker NFS volume so the container owns it directly —
-            # no host mount or sudo needed on the runner.
-            pxe_volume: pxe-root
-            pxe_nfs_addr: 10.32.0.200
+            pxe_nfs: true
             pxe_nfs_device: :/volume1/pxe-server
             data_dir: /mnt/cube-cos-driver
           - runner: lab-bigpxe
-            advertise: 172.16.21.126:3001
             port: 3001
-            # bigpxe serves its own PXE tree (tftpd + nginx on /home/bigstack/pxe),
-            # so the grub.cfg is a local bind mount, not an NFS volume.
-            pxe_volume: /home/bigstack/pxe
             data_dir: /var/lib/cube-cos-driver
     name: deploy (${{ matrix.runner }})
     runs-on: [self-hosted, "${{ matrix.runner }}"]
     permissions:
       packages: read
+    environment: ${{ matrix.runner }}
     env:
       IMAGE: ghcr.io/${{ github.repository }}:develop
+      ADVERTISE: ${{ secrets.ADVERTISE }}
+      PXE_NFS_ADDR: ${{ secrets.PXE_NFS_ADDR }}
+      PXE_VOLUME: ${{ vars.PXE_VOLUME }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
+
+      - name: Check lab settings
+        run: |
+          [ -n "$ADVERTISE" ] || { echo "::error::ADVERTISE secret is not set"; exit 1; }
+          [ -n "$PXE_VOLUME" ] || { echo "::error::PXE_VOLUME variable is not set"; exit 1; }
+          if [ "${{ matrix.pxe_nfs }}" = true ] && [ -z "$PXE_NFS_ADDR" ]; then
+            echo "::error::PXE_NFS_ADDR secret is not set"; exit 1
+          fi
 
       - name: Login to ghcr (package is private)
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
@@ -58,21 +61,21 @@ jobs:
           docker inspect -f '{{.Image}}' cube-cos-driver > /tmp/cd-prev-image 2>/dev/null || true
 
       - name: Ensure PXE root volume
-        if: matrix.pxe_nfs_addr != ''
+        if: matrix.pxe_nfs
         run: |
-          docker volume inspect "${{ matrix.pxe_volume }}" >/dev/null 2>&1 || \
+          docker volume inspect "$PXE_VOLUME" >/dev/null 2>&1 || \
             docker volume create --driver local \
-              --opt type=nfs --opt o=addr=${{ matrix.pxe_nfs_addr }},nolock,rw,vers=4.1 \
-              --opt device=${{ matrix.pxe_nfs_device }} "${{ matrix.pxe_volume }}"
+              --opt type=nfs --opt o=addr="$PXE_NFS_ADDR",nolock,rw,vers=4.1 \
+              --opt device=${{ matrix.pxe_nfs_device }} "$PXE_VOLUME"
 
       - name: Replace container
         run: |
           docker rm -f cube-cos-driver 2>/dev/null || true
           docker run -d --name cube-cos-driver --restart unless-stopped \
-            -e ADVERTISE=${{ matrix.advertise }} -e PXE_ROOT=/pxe \
+            -e ADVERTISE="$ADVERTISE" -e PXE_ROOT=/pxe \
             -p ${{ matrix.port }}:3001 \
             -v ${{ matrix.data_dir }}:/var/lib/cube-cos-driver \
-            -v ${{ matrix.pxe_volume }}:/pxe "$IMAGE"
+            -v "$PXE_VOLUME":/pxe "$IMAGE"
 
       - name: Health gate (roll back on failure)
         run: |
@@ -85,10 +88,10 @@ jobs:
           docker rm -f cube-cos-driver
           prev=$(cat /tmp/cd-prev-image)
           [ -n "$prev" ] && docker run -d --name cube-cos-driver --restart unless-stopped \
-            -e ADVERTISE=${{ matrix.advertise }} -e PXE_ROOT=/pxe \
+            -e ADVERTISE="$ADVERTISE" -e PXE_ROOT=/pxe \
             -p ${{ matrix.port }}:3001 \
             -v ${{ matrix.data_dir }}:/var/lib/cube-cos-driver \
-            -v ${{ matrix.pxe_volume }}:/pxe "$prev"
+            -v "$PXE_VOLUME":/pxe "$prev"
           exit 1
 
       - name: Prune old images
